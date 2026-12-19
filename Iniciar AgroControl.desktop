@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Iniciar AgroControl ERP
+Comment=Inicia o servidor local (localhost:5173) e abre o AgroControl ERP no navegador
+Path=/home/isaias.barbosa/Documentos/Projetos/AgroControl
+Exec=/home/isaias.barbosa/Documentos/Projetos/AgroControl/iniciar-agrocontrol.sh
+Icon=/home/isaias.barbosa/Documentos/Projetos/AgroControl/public/favicon.svg
+Terminal=true
+Categories=Office;Development;
+StartupNotify=true
