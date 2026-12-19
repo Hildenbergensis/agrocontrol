@@ -398,7 +398,7 @@ CREATE TABLE IF NOT EXISTS public.atividades (
     created_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT uq_atividades_client_uuid UNIQUE (client_uuid)
+    CONSTRAINT uq_atividades_org_client_uuid UNIQUE (organizacao_id, client_uuid)
 );
 
 CREATE INDEX IF NOT EXISTS idx_atividades_org_id ON public.atividades (organizacao_id);

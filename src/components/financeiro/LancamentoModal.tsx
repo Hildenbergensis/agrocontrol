@@ -161,7 +161,37 @@ export function LancamentoModal({
   }, [open, tipo, editing, defaultDate, defaultFazendaId]);
 
   const isPagar = tipo === 'pagar';
-  const categorias = isPagar ? CATEGORIAS_PAGAR : CATEGORIAS_RECEBER;
+  const baseCategorias = isPagar ? CATEGORIAS_PAGAR : CATEGORIAS_RECEBER;
+
+  const categoriaOptions = useMemo(() => {
+    const opts = baseCategorias.map((c) => ({ value: c, label: c }));
+    const current = editing?.categoria || form.categoria;
+    if (current && !baseCategorias.includes(current)) {
+      opts.unshift({ value: current, label: `${current} (atual)` });
+    }
+    return opts;
+  }, [baseCategorias, editing?.categoria, form.categoria]);
+
+  const formaPagamentoOptions = useMemo(() => {
+    const opts = [
+      { value: '', label: 'Não informada' },
+      ...FORMAS_PAGAMENTO.map((f) => ({ value: f, label: f })),
+    ];
+    const current = editing?.forma_pagamento || form.forma_pagamento;
+    if (current && !FORMAS_PAGAMENTO.includes(current)) {
+      opts.push({ value: current, label: `${current} (atual)` });
+    }
+    return opts;
+  }, [editing?.forma_pagamento, form.forma_pagamento]);
+
+  const unidadeVendaOptions = useMemo(() => {
+    const opts = UNIDADES_VENDA.slice();
+    const current = form.unidade_vendida;
+    if (current && !opts.some((u) => u.value === current)) {
+      opts.push({ value: current, label: `${current} (atual)` });
+    }
+    return opts;
+  }, [form.unidade_vendida]);
 
   const talhaoSafraOptions = useMemo(() => {
     return talhaoSafras.map((ts) => {
@@ -420,7 +450,7 @@ export function LancamentoModal({
             label="Categoria *"
             value={form.categoria}
             onChange={(e) => updateField('categoria', e.target.value)}
-            options={categorias.map((c) => ({ value: c, label: c }))}
+            options={categoriaOptions}
           />
 
           <Input
@@ -461,10 +491,7 @@ export function LancamentoModal({
             label="Forma de Pagamento"
             value={form.forma_pagamento}
             onChange={(e) => updateField('forma_pagamento', e.target.value)}
-            options={[
-              { value: '', label: 'Não informada' },
-              ...FORMAS_PAGAMENTO.map((f) => ({ value: f, label: f })),
-            ]}
+            options={formaPagamentoOptions}
           />
 
           {(form.status === 'pago' || form.status === 'recebido') && (
@@ -647,7 +674,7 @@ export function LancamentoModal({
                 label="Unidade Vendida"
                 value={form.unidade_vendida}
                 onChange={(e) => updateField('unidade_vendida', e.target.value)}
-                options={UNIDADES_VENDA}
+                options={unidadeVendaOptions}
               />
               <div className="flex items-end">
                 <div className="w-full rounded-lg border border-sky-200 bg-white px-3 py-2 text-xs text-slate-600">

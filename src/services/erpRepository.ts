@@ -255,6 +255,13 @@ function mapNfItemFromDb(
   };
 }
 
+function isRpcMissingError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === '42883' || error.code === 'PGRST202') return true;
+  const msg = (error.message ?? '').toLowerCase();
+  return msg.includes('could not find the function') || msg.includes('does not exist');
+}
+
 function mapAtividadeFromDb(row: Record<string, unknown>): Atividade {
   return {
     id: String(row.id),
@@ -281,7 +288,8 @@ function mapAtividadeFromDb(row: Record<string, unknown>): Atividade {
     condicao_aplicacao: (row.condicao_aplicacao as string | null) ?? null,
     observacoes: (row.observacoes as string | null) ?? null,
     status: mapAtividadeStatusFromDb(row.status),
-    sync_status: row.origem_offline ? 'local' : 'synced',
+    // Registros já persistidos no banco Supabase estão sempre sincronizados
+    sync_status: 'synced',
     created_by: (row.created_by as string | null) ?? null,
     created_at: String(row.created_at ?? ''),
     updated_at: String(row.updated_at ?? row.created_at ?? ''),
@@ -620,11 +628,12 @@ export async function saveCotacaoComItens(
   });
 
   const orgId = requireOrgId();
-  await supabase!
+  const { error: delErr } = await supabase!
     .from('cotacao_itens')
     .delete()
     .eq('cotacao_id', savedCotacao.id)
     .eq('organizacao_id', orgId);
+  if (delErr) throw new Error(delErr.message);
 
   let savedItens: CotacaoItem[] = [];
   if (itens.length > 0) {
@@ -750,18 +759,19 @@ export async function registrarNotaFiscalEntrada(
 
     const financeiroLancamentos = store.financeiroLancamentos.slice();
     if (input.gerar_conta_pagar && valorTotal > 0) {
+      const ccTipo = input.centro_custo_tipo ?? 'fazenda';
       financeiroLancamentos.push({
         id: generateUuid(),
         organizacao_id: orgId,
         tipo: 'pagar',
         descricao: `NF Entrada ${notaFiscal.numero}${notaFiscal.serie ? `/${notaFiscal.serie}` : ''}`,
-        categoria: 'Insumos / Compras',
+        categoria: 'Insumos Agrícolas',
         valor: valorTotal,
         data_emissao: input.data_emissao,
         data_vencimento: input.data_vencimento_conta || addDaysISO(input.data_emissao, 30),
         data_liquidacao: null,
         status: 'pendente',
-        forma_pagamento: input.forma_pagamento || 'Boleto',
+        forma_pagamento: input.forma_pagamento || 'Boleto Bancário',
         fornecedor_id: input.fornecedor_id,
         cliente_id: null,
         nota_fiscal_entrada_id: notaFiscal.id,
@@ -771,12 +781,12 @@ export async function registrarNotaFiscalEntrada(
         nf_emitida_data: null,
         quantidade_vendida: null,
         unidade_vendida: null,
-        centro_custo_tipo: 'fazenda',
+        centro_custo_tipo: ccTipo,
         fazenda_id: input.fazenda_id ?? null,
-        talhao_id: null,
-        talhao_safra_id: null,
-        lote_animal_id: null,
-        maquina_id: null,
+        talhao_id: ccTipo === 'talhao' ? (input.talhao_id ?? null) : (input.talhao_id ?? null),
+        talhao_safra_id: ccTipo === 'cultura_safra' ? (input.talhao_safra_id ?? null) : null,
+        lote_animal_id: ccTipo === 'lote_animal' ? (input.lote_animal_id ?? null) : null,
+        maquina_id: ccTipo === 'maquina' ? (input.maquina_id ?? null) : null,
         observacoes: `Gerado automaticamente pela NF ${notaFiscal.numero}.`,
         created_by: DEMO_USER_ID,
         created_at: now,
@@ -856,20 +866,25 @@ export async function registrarNotaFiscalEntrada(
   });
 
   if (input.gerar_conta_pagar && valorTotal > 0) {
+    const ccTipo = input.centro_custo_tipo ?? 'fazenda';
     const { error: finErr } = await sb.from('financeiro_lancamentos').insert({
       organizacao_id: orgId,
       tipo: 'pagar',
       descricao: `NF Entrada ${notaFiscal.numero}${notaFiscal.serie ? `/${notaFiscal.serie}` : ''}`,
-      categoria: 'Insumos / Compras',
+      categoria: 'Insumos Agrícolas',
       valor: valorTotal,
       data_emissao: input.data_emissao,
       data_vencimento: input.data_vencimento_conta || addDaysISO(input.data_emissao, 30),
       status: 'pendente',
-      forma_pagamento: input.forma_pagamento || 'Boleto',
+      forma_pagamento: input.forma_pagamento || 'Boleto Bancário',
       fornecedor_id: input.fornecedor_id,
       nota_fiscal_entrada_id: notaFiscal.id,
-      centro_custo_tipo: 'fazenda',
+      centro_custo_tipo: ccTipo,
       fazenda_id: input.fazenda_id ?? null,
+      talhao_id: ccTipo === 'talhao' ? (input.talhao_id ?? null) : (input.talhao_id ?? null),
+      talhao_safra_id: ccTipo === 'cultura_safra' ? (input.talhao_safra_id ?? null) : null,
+      lote_animal_id: ccTipo === 'lote_animal' ? (input.lote_animal_id ?? null) : null,
+      maquina_id: ccTipo === 'maquina' ? (input.maquina_id ?? null) : null,
       observacoes: `Gerado automaticamente pela NF ${notaFiscal.numero}.`,
       created_by: currentUserId,
     });
@@ -999,7 +1014,77 @@ export async function registrarApontamento(
   const orgId = requireOrgId();
   const sb = supabase!;
 
-  // Verifica idempotência pelo client_uuid
+  const atividadePayload = {
+    organizacao_id: orgId,
+    client_uuid: clientUuid,
+    tipo: mapAtividadeTipoToDb(input.tipo),
+    titulo: input.titulo,
+    data_atividade: input.data_atividade,
+    fazenda_id: input.fazenda_id,
+    talhao_id: input.talhao_id ?? null,
+    talhao_safra_id: input.talhao_safra_id ?? null,
+    lote_animal_id: input.lote_animal_id ?? null,
+    maquina_id: input.maquina_id ?? null,
+    horas_maquina: Number(input.horas_maquina || 0),
+    custo_maquina: Number(input.custo_maquina_estimado || 0),
+    area_aplicada_ha: input.area_trabalhada_ha ?? null,
+    operador_nome: input.responsavel ?? null,
+    observacoes: input.observacoes ?? null,
+    status: mapAtividadeStatusToDb(input.status ?? 'realizada'),
+    origem_offline: Boolean(input.origem_offline),
+    created_by: currentUserId,
+  };
+
+  const insumosRpcPayload = input.insumos.map((item) => ({
+    insumo_id: item.insumo_id,
+    quantidade_total: Number(item.quantidade || 0),
+    dose_por_ha: item.dose_por_ha ?? null,
+    custo_unitario_momento: Number(item.custo_unitario_momento || 0),
+  }));
+
+  // 1. Caminho preferencial: RPC atômica (atividade + insumos na mesma transação)
+  const { data: rpcRes, error: rpcErr } = await sb.rpc('registrar_apontamento_completo', {
+    p_atividade: atividadePayload,
+    p_insumos: insumosRpcPayload,
+  });
+
+  if (!rpcErr && rpcRes) {
+    const resObj = rpcRes as { id?: string; deduplicated?: boolean };
+    if (resObj.id) {
+      const [{ data: atvRow }, { data: insRows }] = await Promise.all([
+        sb.from('atividades').select('*').eq('id', resObj.id).eq('organizacao_id', orgId).single(),
+        sb.from('atividade_insumos').select('*').eq('atividade_id', resObj.id).eq('organizacao_id', orgId),
+      ]);
+      if (atvRow) {
+        const metaMap = new Map(input.insumos.map((it) => [it.insumo_id, it]));
+        const mappedInsumos: AtividadeInsumo[] = (
+          (insRows ?? []) as Array<Record<string, unknown>>
+        ).map((row) => ({
+          id: String(row.id),
+          organizacao_id: String(row.organizacao_id),
+          atividade_id: String(row.atividade_id),
+          insumo_id: String(row.insumo_id),
+          quantidade: Number(row.quantidade_total ?? row.quantidade ?? 0),
+          unidade: metaMap.get(String(row.insumo_id))?.unidade ?? 'un',
+          dose_por_ha:
+            row.dose_por_ha !== null && row.dose_por_ha !== undefined
+              ? Number(row.dose_por_ha)
+              : null,
+          custo_unitario_momento: Number(row.custo_unitario_momento ?? 0),
+          custo_total: Number(row.custo_total ?? 0),
+        }));
+        return {
+          atividade: mapAtividadeFromDb(atvRow as Record<string, unknown>),
+          insumos: mappedInsumos,
+          deduplicated: Boolean(resObj.deduplicated),
+        };
+      }
+    }
+  } else if (rpcErr && !isRpcMissingError(rpcErr)) {
+    throw new Error(rpcErr.message);
+  }
+
+  // 2. Fallback seguro caso a migration com RPC ainda não tenha sido aplicada
   const { data: existing } = await sb
     .from('atividades')
     .select('*')
@@ -1007,43 +1092,60 @@ export async function registrarApontamento(
     .eq('client_uuid', clientUuid)
     .maybeSingle();
 
+  const metaMap = new Map(input.insumos.map((it) => [it.insumo_id, it]));
+  const mapInsRow = (row: Record<string, unknown>): AtividadeInsumo => ({
+    id: String(row.id),
+    organizacao_id: String(row.organizacao_id),
+    atividade_id: String(row.atividade_id),
+    insumo_id: String(row.insumo_id),
+    quantidade: Number(row.quantidade_total ?? row.quantidade ?? 0),
+    unidade: metaMap.get(String(row.insumo_id))?.unidade ?? 'un',
+    dose_por_ha:
+      row.dose_por_ha !== null && row.dose_por_ha !== undefined ? Number(row.dose_por_ha) : null,
+    custo_unitario_momento: Number(row.custo_unitario_momento ?? 0),
+    custo_total: Number(row.custo_total ?? 0),
+  });
+
   if (existing) {
-    const { data: existingInsumos } = await sb
+    const { data: existingInsumos, error: exInsErr } = await sb
       .from('atividade_insumos')
       .select('*')
-      .eq('atividade_id', existing.id);
-    const emptyMap = new Map<string, Insumo>();
+      .eq('atividade_id', existing.id)
+      .eq('organizacao_id', orgId);
+    if (exInsErr) throw new Error(exInsErr.message);
+
+    // Recupera insumos faltantes caso tentativa anterior tenha falhado após criar a atividade
+    if ((!existingInsumos || existingInsumos.length === 0) && input.insumos.length > 0) {
+      const recoveryPayload = input.insumos.map((item) => ({
+        organizacao_id: orgId,
+        atividade_id: existing.id,
+        insumo_id: item.insumo_id,
+        quantidade_total: Number(item.quantidade || 0),
+        dose_por_ha: item.dose_por_ha ?? null,
+        custo_unitario_momento: Number(item.custo_unitario_momento || 0),
+      }));
+      const { data: recData, error: recErr } = await sb
+        .from('atividade_insumos')
+        .insert(recoveryPayload)
+        .select();
+      if (recErr) throw new Error(recErr.message);
+      return {
+        atividade: mapAtividadeFromDb(existing as Record<string, unknown>),
+        insumos: ((recData ?? []) as Array<Record<string, unknown>>).map(mapInsRow),
+        deduplicated: true,
+      };
+    }
+
     return {
       atividade: mapAtividadeFromDb(existing as Record<string, unknown>),
-      insumos: ((existingInsumos ?? []) as Array<Record<string, unknown>>).map((r) =>
-        mapAtividadeInsumoFromDb(r, emptyMap),
-      ),
+      insumos: ((existingInsumos ?? []) as Array<Record<string, unknown>>).map(mapInsRow),
       deduplicated: true,
     };
   }
 
   const { data: atvData, error: atvErr } = await sb
     .from('atividades')
-    .insert({
-      organizacao_id: orgId,
-      client_uuid: clientUuid,
-      tipo: mapAtividadeTipoToDb(input.tipo),
-      titulo: input.titulo,
-      data_atividade: input.data_atividade,
-      fazenda_id: input.fazenda_id,
-      talhao_id: input.talhao_id ?? null,
-      talhao_safra_id: input.talhao_safra_id ?? null,
-      lote_animal_id: input.lote_animal_id ?? null,
-      maquina_id: input.maquina_id ?? null,
-      horas_maquina: Number(input.horas_maquina || 0),
-      custo_maquina: Number(input.custo_maquina_estimado || 0),
-      area_aplicada_ha: input.area_trabalhada_ha ?? null,
-      operador_nome: input.responsavel ?? null,
-      observacoes: input.observacoes ?? null,
-      status: mapAtividadeStatusToDb(input.status ?? 'realizada'),
-      origem_offline: false,
-      created_by: currentUserId,
-    })
+    .insert(atividadePayload)
     .select()
     .single();
   if (atvErr) throw new Error(atvErr.message);
@@ -1065,19 +1167,7 @@ export async function registrarApontamento(
       .insert(payload)
       .select();
     if (insErr) throw new Error(insErr.message);
-    const metaMap = new Map(input.insumos.map((it) => [it.insumo_id, it]));
-    savedInsumos = ((insData ?? []) as Array<Record<string, unknown>>).map((row) => ({
-      id: String(row.id),
-      organizacao_id: String(row.organizacao_id),
-      atividade_id: String(row.atividade_id),
-      insumo_id: String(row.insumo_id),
-      quantidade: Number(row.quantidade_total ?? row.quantidade ?? 0),
-      unidade: metaMap.get(String(row.insumo_id))?.unidade ?? 'un',
-      dose_por_ha:
-        row.dose_por_ha !== null && row.dose_por_ha !== undefined ? Number(row.dose_por_ha) : null,
-      custo_unitario_momento: Number(row.custo_unitario_momento ?? 0),
-      custo_total: Number(row.custo_total ?? 0),
-    }));
+    savedInsumos = ((insData ?? []) as Array<Record<string, unknown>>).map(mapInsRow);
   }
 
   return { atividade, insumos: savedInsumos, deduplicated: false };
@@ -1133,6 +1223,34 @@ export async function ajustarEstoque(params: {
 
   const orgId = requireOrgId();
   const sb = supabase!;
+
+  // 1. Caminho preferencial: RPC atômica com lock FOR UPDATE e now()
+  const { error: rpcErr } = await sb.rpc('ajustar_estoque_atomico', {
+    p_insumo_id: params.insumo_id,
+    p_tipo: params.tipo,
+    p_quantidade: qtd,
+    p_custo_unitario: params.custo_unitario ?? null,
+    p_observacao: params.observacao ?? 'Ajuste manual de estoque',
+  });
+
+  if (!rpcErr) {
+    const { data: refreshed, error: refErr } = await sb
+      .from('insumos')
+      .select('*')
+      .eq('id', params.insumo_id)
+      .eq('organizacao_id', orgId)
+      .single();
+    if (refErr || !refreshed) {
+      throw new Error(refErr?.message ?? 'Insumo não encontrado após ajuste.');
+    }
+    return refreshed as Insumo;
+  }
+
+  if (!isRpcMissingError(rpcErr)) {
+    throw new Error(rpcErr.message);
+  }
+
+  // 2. Fallback caso RPC ainda não exista no banco (verifica movErr e usa timestamp ISO completo)
   const { data: current, error: getErr } = await sb
     .from('insumos')
     .select('*')
@@ -1151,7 +1269,7 @@ export async function ajustarEstoque(params: {
     .single();
   if (updErr) throw new Error(updErr.message);
 
-  await sb.from('movimentacoes_estoque').insert({
+  const { error: movErr } = await sb.from('movimentacoes_estoque').insert({
     organizacao_id: orgId,
     insumo_id: params.insumo_id,
     tipo: params.tipo,
@@ -1159,9 +1277,10 @@ export async function ajustarEstoque(params: {
     custo_unitario: custoUnit,
     valor_total: Number((qtd * custoUnit).toFixed(2)),
     observacao: params.observacao ?? 'Ajuste manual de estoque',
-    data_movimentacao: todayLocalISO(),
+    data_movimentacao: new Date().toISOString(),
     created_by: currentUserId,
   });
+  if (movErr) throw new Error(movErr.message);
 
   return updated as Insumo;
 }
@@ -1172,6 +1291,8 @@ export async function enviarEmailCotacao(params: {
   assunto: string;
   html: string;
   texto: string;
+  nota_complementar?: string;
+  replyTo?: string;
 }): Promise<{ ok: boolean; modo: 'enviado' | 'simulado'; mensagem: string }> {
   if (isDemo()) {
     const store = readDemoStore();
@@ -1197,13 +1318,20 @@ export async function enviarEmailCotacao(params: {
     };
   }
 
+  const body: Record<string, unknown> = {
+    cotacao_id: params.cotacao_id,
+    to: params.destinatario,
+    subject: params.assunto,
+  };
+  if (params.nota_complementar?.trim()) {
+    body.nota_complementar = params.nota_complementar.trim();
+  }
+  if (params.replyTo?.trim()) {
+    body.replyTo = params.replyTo.trim();
+  }
+
   const { data, error } = await supabase!.functions.invoke('send-quotation-email', {
-    body: {
-      cotacao_id: params.cotacao_id,
-      to: params.destinatario,
-      subject: params.assunto,
-      text: params.texto,
-    },
+    body,
   });
 
   if (error) {

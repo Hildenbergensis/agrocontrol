@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -171,7 +171,7 @@ function createEmptyInsumoLinha(defaultModo: 'dose_ha' | 'direto' = 'dose_ha'): 
 }
 
 export function ApontamentosPage() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     fazendas,
     talhoes,
@@ -187,10 +187,16 @@ export function ApontamentosPage() {
     isDemoMode,
     pendingApontamentos,
     syncing,
+    loading,
     syncOfflineQueue,
+    discardPendingApontamento,
     registrarApontamento,
     addToast,
   } = useErp();
+
+  const [confirmDiscardUuid, setConfirmDiscardUuid] = useState<string | null>(null);
+  const consumedParamsRef = useRef(false);
+  const defaultFazendaSetRef = useRef(false);
 
   const [viewMode, setViewMode] = useState<ViewMode>('novo');
 
@@ -232,19 +238,68 @@ export function ApontamentosPage() {
   const isAnimalTipo = Boolean(tipoMeta.isAnimal);
   const isMachineOnlyTipo = Boolean(tipoMeta.isMachineOnly);
 
-  // Suporte a ?talhaoId=... e ?data=... vindo do Mapa ou Calendário
+  // AUD-05: Consome query params uma única vez (fazendaId, talhaoId, talhaoSafraId, loteAnimalId, data)
   useEffect(() => {
+    if (consumedParamsRef.current) return;
+
+    const paramFazendaId = searchParams.get('fazendaId');
     const paramTalhaoId = searchParams.get('talhaoId');
+    const paramTalhaoSafraId = searchParams.get('talhaoSafraId');
+    const paramLoteAnimalId = searchParams.get('loteAnimalId');
     const paramData = searchParams.get('data');
+
+    const hasAnyParam = Boolean(
+      paramFazendaId || paramTalhaoId || paramTalhaoSafraId || paramLoteAnimalId || paramData,
+    );
+    if (!hasAnyParam) {
+      consumedParamsRef.current = true;
+      return;
+    }
+
+    // Aguarda carregamento inicial se precisar resolver entidades por ID
+    const needsLookup = Boolean(paramFazendaId || paramTalhaoId || paramTalhaoSafraId || paramLoteAnimalId);
+    if (loading && needsLookup) return;
 
     if (paramData && /^\d{4}-\d{2}-\d{2}$/.test(paramData)) {
       setDataAtividade(paramData);
     }
 
-    if (paramTalhaoId && talhoes.length > 0) {
+    if (paramLoteAnimalId) {
+      const lote = lotesAnimais.find((l) => l.id === paramLoteAnimalId);
+      setTipo((prev) => (TIPO_MAP.get(prev)?.isAnimal ? prev : 'manejo_animal'));
+      setLoteAnimalId(paramLoteAnimalId);
+      setTalhaoId('');
+      setTalhaoSafraId('');
+      setAreaAplicadaHa('');
+      if (lote) {
+        setFazendaId(paramFazendaId || lote.fazenda_id);
+        defaultFazendaSetRef.current = true;
+      } else if (paramFazendaId) {
+        setFazendaId(paramFazendaId);
+        defaultFazendaSetRef.current = true;
+      }
+      setViewMode('novo');
+    } else if (paramTalhaoSafraId) {
+      const ts = talhaoSafras.find((item) => item.id === paramTalhaoSafraId);
+      if (ts) {
+        const tal = talhoes.find((t) => t.id === ts.talhao_id);
+        setTalhaoSafraId(ts.id);
+        setTalhaoId(ts.talhao_id);
+        if (tal) {
+          setFazendaId(paramFazendaId || tal.fazenda_id);
+          defaultFazendaSetRef.current = true;
+          setAreaAplicadaHa(String(ts.area_plantada_ha || tal.area_ha));
+        } else if (paramFazendaId) {
+          setFazendaId(paramFazendaId);
+          defaultFazendaSetRef.current = true;
+        }
+      }
+      setViewMode('novo');
+    } else if (paramTalhaoId) {
       const tal = talhoes.find((t) => t.id === paramTalhaoId);
       if (tal) {
-        setFazendaId(tal.fazenda_id);
+        setFazendaId(paramFazendaId || tal.fazenda_id);
+        defaultFazendaSetRef.current = true;
         setTalhaoId(tal.id);
         setAreaAplicadaHa(String(tal.area_ha));
         const tsAtiva =
@@ -254,15 +309,39 @@ export function ApontamentosPage() {
           setTalhaoSafraId(tsAtiva.id);
           setAreaAplicadaHa(String(tsAtiva.area_plantada_ha || tal.area_ha));
         }
-        setViewMode('novo');
-        return;
+      } else if (paramFazendaId) {
+        setFazendaId(paramFazendaId);
+        defaultFazendaSetRef.current = true;
       }
+      setViewMode('novo');
+    } else if (paramFazendaId) {
+      if (fazendas.some((f) => f.id === paramFazendaId)) {
+        setFazendaId(paramFazendaId);
+        defaultFazendaSetRef.current = true;
+      }
+      setViewMode('novo');
+    } else if (paramData) {
+      setViewMode('novo');
     }
 
+    consumedParamsRef.current = true;
+    const next = new URLSearchParams(searchParams);
+    next.delete('fazendaId');
+    next.delete('talhaoId');
+    next.delete('talhaoSafraId');
+    next.delete('loteAnimalId');
+    next.delete('data');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, loading, fazendas, talhoes, talhaoSafras, lotesAnimais]);
+
+  // Seleciona a primeira fazenda como padrão apenas uma vez, sem sobrescrever escolhas manuais
+  useEffect(() => {
+    if (defaultFazendaSetRef.current) return;
     if (!fazendaId && fazendas.length > 0) {
       setFazendaId(fazendas[0].id);
+      defaultFazendaSetRef.current = true;
     }
-  }, [searchParams, talhoes, talhaoSafras, fazendas, fazendaId]);
+  }, [fazendas, fazendaId]);
 
   const talhoesDaFazenda = useMemo(
     () => talhoes.filter((t) => t.ativo && (!fazendaId || t.fazenda_id === fazendaId)),
@@ -394,6 +473,14 @@ export function ApontamentosPage() {
     const tituloFinal =
       titulo.trim() || `${tipoMeta.shortLabel}${localLabel ? ` — ${localLabel}` : ''}`;
 
+    // L3: preserva clima em observacoes para não ser perdido no Supabase (sem coluna dedicada)
+    const obsParts: string[] = [];
+    if (observacoes.trim()) obsParts.push(observacoes.trim());
+    if (tipo === 'pulverizacao_defensivo' && clima.trim()) {
+      obsParts.push(`Clima: ${clima.trim()}`);
+    }
+    const observacoesFinal = obsParts.length > 0 ? obsParts.join('\n') : null;
+
     setSaving(true);
     try {
       const result = await registrarApontamento({
@@ -410,7 +497,7 @@ export function ApontamentosPage() {
         area_trabalhada_ha: !isAnimalTipo && !isMachineOnlyTipo && parsedAreaHa > 0 ? parsedAreaHa : null,
         responsavel: responsavel.trim() || null,
         clima: clima.trim() || null,
-        observacoes: observacoes.trim() || null,
+        observacoes: observacoesFinal,
         status,
         insumos: insumosPayload,
       });
@@ -606,9 +693,52 @@ export function ApontamentosPage() {
                       </p>
                     )}
                   </div>
-                  <Badge variant="blue" dot>
-                    Pendente
-                  </Badge>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Badge variant="blue" dot>
+                      Pendente
+                    </Badge>
+                    {confirmDiscardUuid === item.client_uuid ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          className="min-h-[38px]"
+                          onClick={async () => {
+                            await discardPendingApontamento(item.client_uuid);
+                            setConfirmDiscardUuid(null);
+                            addToast({
+                              type: 'info',
+                              title: 'Pendência descartada',
+                              description: `"${item.payload.titulo}" foi removido da fila offline.`,
+                            });
+                          }}
+                        >
+                          Confirmar
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="min-h-[38px]"
+                          onClick={() => setConfirmDiscardUuid(null)}
+                        >
+                          Cancelar
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="min-h-[38px] text-red-700 border-red-200 hover:bg-red-50"
+                        icon={<Trash2 className="h-3.5 w-3.5" />}
+                        onClick={() => setConfirmDiscardUuid(item.client_uuid)}
+                      >
+                        Descartar
+                      </Button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -1289,7 +1419,9 @@ export function ApontamentosPage() {
                             {formatCurrencyBRL(atv.custo_maquina_estimado)})
                           </span>
                         )}
-                        {atv.clima && <span>Clima: {atv.clima}</span>}
+                        {atv.clima && !(atv.observacoes ?? '').includes(`Clima: ${atv.clima}`) && (
+                          <span>Clima: {atv.clima}</span>
+                        )}
                         {atv.observacoes && (
                           <p className="w-full text-slate-700 bg-slate-50 rounded-lg px-2.5 py-1.5 mt-1 border border-slate-100">
                             {atv.observacoes}

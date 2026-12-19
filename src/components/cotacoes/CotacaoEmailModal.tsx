@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -80,8 +80,20 @@ export function CotacaoEmailModal({ open, onClose, cotacao, itens }: CotacaoEmai
     });
   }, [cotacao, itens, organizacao, fazenda, fornecedor, textoComplementar]);
 
+  const prevOpenRef = useRef<boolean>(false);
+  const prevCotacaoIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open || !cotacao) return;
+    const currentId = cotacao?.id ?? null;
+    const justOpened = open && !prevOpenRef.current;
+    const switchedRecord = open && currentId !== prevCotacaoIdRef.current;
+
+    prevOpenRef.current = open;
+    prevCotacaoIdRef.current = currentId;
+
+    if (!justOpened && !switchedRecord) return;
+    if (!cotacao) return;
+
     setServerError(null);
     setCopied(false);
     setPreviewMode('html');
@@ -166,12 +178,14 @@ export function CotacaoEmailModal({ open, onClose, cotacao, itens }: CotacaoEmai
 
     setSending(true);
     try {
+      const notaTrimmed = textoComplementar.trim();
       const res = await enviarEmailCotacao({
         cotacao_id: cotacao.id,
         destinatario: destTrimmed,
         assunto: effectiveSubject,
         html: emailData.htmlSeguro,
         texto: emailData.textoPlano,
+        ...(notaTrimmed ? { nota_complementar: notaTrimmed } : {}),
       });
 
       addToast({

@@ -36,11 +36,22 @@ export function DashboardPage() {
     financeiroLancamentos,
     insumosCriticos,
     eventosCalendario,
+    selectedFazendaId,
     loading,
   } = useErp();
 
   const mesAtual = currentMonthISO();
   const hoje = todayLocalISO();
+
+  const lancamentosFiltrados = useMemo(
+    () =>
+      selectedFazendaId === 'all'
+        ? financeiroLancamentos
+        : financeiroLancamentos.filter(
+            (f) => !f.fazenda_id || f.fazenda_id === selectedFazendaId,
+          ),
+    [financeiroLancamentos, selectedFazendaId],
+  );
 
   const kpis = useMemo(() => {
     const areaTotalPlantada = custosTalhaoSafra.reduce((s, c) => s + c.area_plantada_ha, 0);
@@ -56,17 +67,20 @@ export function DashboardPage() {
     const custoTotalPecuaria = custosLoteAnimal.reduce((s, l) => s + l.custo_total, 0);
     const totalCabecas = custosLoteAnimal.reduce((s, l) => s + l.quantidade_cabecas, 0);
 
-    const aPagarMes = financeiroLancamentos
+    const isAtrasado = (status: string, vencimento: string) =>
+      status === 'atrasado' || (status === 'pendente' && vencimento < hoje);
+
+    const aPagarMes = lancamentosFiltrados
       .filter(
         (f) =>
           f.tipo === 'pagar' &&
           f.status !== 'cancelado' &&
           f.status !== 'pago' &&
-          (f.data_vencimento.startsWith(mesAtual) || f.status === 'atrasado'),
+          (f.data_vencimento.startsWith(mesAtual) || isAtrasado(f.status, f.data_vencimento)),
       )
       .reduce((s, f) => s + f.valor, 0);
 
-    const aReceberMes = financeiroLancamentos
+    const aReceberMes = lancamentosFiltrados
       .filter(
         (f) =>
           f.tipo === 'receber' &&
@@ -86,7 +100,7 @@ export function DashboardPage() {
       aPagarMes,
       aReceberMes,
     };
-  }, [custosTalhaoSafra, custosLoteAnimal, financeiroLancamentos, mesAtual]);
+  }, [custosTalhaoSafra, custosLoteAnimal, lancamentosFiltrados, mesAtual, hoje]);
 
   const chartCulturas = useMemo(
     () =>
@@ -104,25 +118,25 @@ export function DashboardPage() {
     const porStatus = [
       {
         label: 'A Pagar',
-        Previsto: financeiroLancamentos
+        Previsto: lancamentosFiltrados
           .filter((f) => f.tipo === 'pagar' && f.status !== 'cancelado')
           .reduce((s, f) => s + f.valor, 0),
-        Liquidado: financeiroLancamentos
+        Liquidado: lancamentosFiltrados
           .filter((f) => f.tipo === 'pagar' && f.status === 'pago')
           .reduce((s, f) => s + f.valor, 0),
       },
       {
         label: 'A Receber',
-        Previsto: financeiroLancamentos
+        Previsto: lancamentosFiltrados
           .filter((f) => f.tipo === 'receber' && f.status !== 'cancelado')
           .reduce((s, f) => s + f.valor, 0),
-        Liquidado: financeiroLancamentos
+        Liquidado: lancamentosFiltrados
           .filter((f) => f.tipo === 'receber' && f.status === 'recebido')
           .reduce((s, f) => s + f.valor, 0),
       },
     ];
     return porStatus;
-  }, [financeiroLancamentos]);
+  }, [lancamentosFiltrados]);
 
   const proximosEventos = useMemo(
     () => eventosCalendario.filter((e) => e.data >= hoje).slice(0, 6),

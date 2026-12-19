@@ -7,36 +7,22 @@ interface QuotationItemRow {
   valor_unitario: number;
 }
 
-interface StructuredQuotationPayload {
+interface SendQuotationPayload {
   cotacao_id?: string;
   to?: string;
   replyTo?: string;
   subject?: string;
-  text?: string;
   /** Nota complementar opcional em texto plano (sempre escapada no servidor). */
   nota_complementar?: string;
-  /** Campos estruturados usados apenas quando cotacao_id não é informado. */
-  tipo?: 'cotacao' | 'pedido';
-  numero_sequencial?: number;
-  organizacao_nome?: string;
-  fazenda_nome?: string | null;
-  fornecedor_nome?: string;
-  data_emissao?: string;
-  validade_dias?: number;
-  prazo_entrega?: string | null;
-  condicao_pagamento?: string | null;
-  observacoes?: string | null;
-  contato_email?: string | null;
-  contato_telefone?: string | null;
-  itens?: QuotationItemRow[];
 }
 
 const EMAIL_REGEX =
   /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 
+const MAX_BODY_BYTES = 100 * 1024; // 100 KB
 const MAX_SUBJECT_LENGTH = 200;
 const MAX_EMAIL_LENGTH = 254;
-const MAX_TEXT_LENGTH = 20_000;
+const MAX_NOTA_LENGTH = 5_000;
 const RESEND_TIMEOUT_MS = 10_000;
 
 function getCorsHeaders(req: Request): Record<string, string> {
@@ -125,6 +111,15 @@ function formatQty(value: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+function todaySaoPauloISO(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 }
 
 function formatDateBR(isoDate: string | null | undefined): string {
@@ -329,27 +324,62 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 2. Parse seguro do payload JSON
-  let payload: StructuredQuotationPayload;
+  // 2. Parse seguro do payload JSON com limite de 100 KB
+  const contentLengthHeader = req.headers.get('content-length');
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+      return jsonResponse(
+        { ok: false, error: 'Payload excede o limite máximo permitido (100 KB).' },
+        413,
+        corsHeaders,
+      );
+    }
+  }
+
+  let rawBody: string;
   try {
-    payload = (await req.json()) as StructuredQuotationPayload;
+    rawBody = await req.text();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Erro ao ler o corpo da requisição.' }, 400, corsHeaders);
+  }
+
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
+    return jsonResponse(
+      { ok: false, error: 'Payload excede o limite máximo permitido (100 KB).' },
+      413,
+      corsHeaders,
+    );
+  }
+
+  let payload: SendQuotationPayload;
+  try {
+    payload = JSON.parse(rawBody) as SendQuotationPayload;
   } catch {
     return jsonResponse({ ok: false, error: 'Corpo JSON inválido.' }, 400, corsHeaders);
   }
 
-  if (!payload || typeof payload !== 'object') {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return jsonResponse({ ok: false, error: 'Payload inválido.' }, 400, corsHeaders);
   }
 
+  const cotacaoId = typeof payload.cotacao_id === 'string' ? payload.cotacao_id.trim() : '';
   const toEmail = typeof payload.to === 'string' ? payload.to.trim() : '';
   const replyToEmail = typeof payload.replyTo === 'string' ? payload.replyTo.trim() : '';
   const requestedSubject = typeof payload.subject === 'string' ? payload.subject.trim() : '';
   const notaComplementar =
     typeof payload.nota_complementar === 'string'
-      ? payload.nota_complementar.trim().slice(0, MAX_TEXT_LENGTH)
+      ? payload.nota_complementar.trim().slice(0, MAX_NOTA_LENGTH)
       : '';
-  const customText =
-    typeof payload.text === 'string' ? payload.text.trim().slice(0, MAX_TEXT_LENGTH) : '';
+
+  // cotacao_id obrigatório para garantir RLS, pertencimento à organização e RBAC
+  if (!cotacaoId || !isUuid(cotacaoId)) {
+    return jsonResponse(
+      { ok: false, error: 'Identificador cotacao_id obrigatório e deve ser um UUID válido.' },
+      400,
+      corsHeaders,
+    );
+  }
 
   // 3. Validação estrita anti Header Injection e formato de e-mail
   if (!isValidStrictEmail(toEmail)) {
@@ -385,163 +415,107 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  // 4. Reconstrução segura no servidor + verificação de organização/RLS
-  const cotacaoId = typeof payload.cotacao_id === 'string' ? payload.cotacao_id.trim() : '';
-  let cotacaoDb: {
-    id: string;
-    organizacao_id: string;
-    numero_sequencial: number;
-    tipo: 'cotacao' | 'pedido';
-    status: string;
-    fazenda_id: string | null;
-    fornecedor_id: string;
-    data_emissao: string;
-    validade_dias: number;
-    prazo_entrega: string | null;
-    condicao_pagamento: string | null;
-    observacoes: string | null;
-  } | null = null;
+  // 4. Consulta autoritativa no servidor + verificação de organização/RLS e RBAC
+  const { data: cotacao, error: cotErr } = await userClient
+    .from('cotacoes')
+    .select(
+      'id, organizacao_id, numero_sequencial, tipo, status, fazenda_id, fornecedor_id, data_emissao, validade_dias, prazo_entrega, condicao_pagamento, observacoes',
+    )
+    .eq('id', cotacaoId)
+    .maybeSingle();
 
-  let emailContent: { defaultSubject: string; text: string; html: string };
-  let effectiveReplyTo = replyToEmail;
-
-  if (cotacaoId) {
-    if (!isUuid(cotacaoId)) {
-      return jsonResponse({ ok: false, error: 'Identificador cotacao_id inválido.' }, 400, corsHeaders);
-    }
-
-    // Consulta usando o client do usuário autenticado (RLS garantida)
-    const { data: cotacao, error: cotErr } = await userClient
-      .from('cotacoes')
-      .select(
-        'id, organizacao_id, numero_sequencial, tipo, status, fazenda_id, fornecedor_id, data_emissao, validade_dias, prazo_entrega, condicao_pagamento, observacoes',
-      )
-      .eq('id', cotacaoId)
-      .maybeSingle();
-
-    if (cotErr) {
-      return jsonResponse(
-        { ok: false, error: 'Erro ao validar a cotação solicitada.' },
-        500,
-        corsHeaders,
-      );
-    }
-
-    if (!cotacao) {
-      return jsonResponse(
-        { ok: false, error: 'Cotação não encontrada ou acesso negado.' },
-        404,
-        corsHeaders,
-      );
-    }
-
-    // Verificação explícita de vínculo na organização dona da cotação
-    const { data: membro, error: membroErr } = await userClient
-      .from('membros_organizacao')
-      .select('id, papel')
-      .eq('organizacao_id', cotacao.organizacao_id)
-      .eq('user_id', user.id)
-      .maybeSingle();
-
-    if (membroErr || !membro) {
-      return jsonResponse(
-        { ok: false, error: 'Usuário não pertence à organização desta cotação.' },
-        403,
-        corsHeaders,
-      );
-    }
-
-    if (membro.papel !== 'admin' && membro.papel !== 'gestor') {
-      return jsonResponse(
-        { ok: false, error: 'Apenas administradores ou gestores podem enviar cotações/pedidos.' },
-        403,
-        corsHeaders,
-      );
-    }
-
-    const [orgRes, fazRes, fornRes, itensRes] = await Promise.all([
-      userClient
-        .from('organizacoes')
-        .select('nome, email_contato, telefone')
-        .eq('id', cotacao.organizacao_id)
-        .single(),
-      cotacao.fazenda_id
-        ? userClient.from('fazendas').select('nome').eq('id', cotacao.fazenda_id).maybeSingle()
-        : Promise.resolve({ data: null, error: null }),
-      userClient
-        .from('fornecedores')
-        .select('nome_razao_social, nome_fantasia')
-        .eq('id', cotacao.fornecedor_id)
-        .maybeSingle(),
-      userClient
-        .from('cotacao_itens')
-        .select('descricao, unidade, quantidade, valor_unitario')
-        .eq('cotacao_id', cotacao.id)
-        .eq('organizacao_id', cotacao.organizacao_id),
-    ]);
-
-    const orgNome = orgRes.data?.nome || 'Produtor Rural';
-    const fornNome =
-      fornRes.data?.nome_fantasia || fornRes.data?.nome_razao_social || 'Fornecedor';
-    const contatoEmail = orgRes.data?.email_contato || null;
-
-    if (!effectiveReplyTo && contatoEmail && isValidStrictEmail(contatoEmail)) {
-      effectiveReplyTo = contatoEmail;
-    }
-
-    cotacaoDb = {
-      ...cotacao,
-      tipo: cotacao.tipo === 'pedido' ? 'pedido' : 'cotacao',
-    };
-
-    emailContent = buildSafeEmailFromStructured({
-      tipo: cotacaoDb.tipo,
-      numeroSequencial: cotacaoDb.numero_sequencial,
-      organizacaoNome: orgNome,
-      fazendaNome: fazRes.data?.nome || null,
-      fornecedorNome: fornNome,
-      dataEmissao: cotacaoDb.data_emissao,
-      validadeDias: cotacaoDb.validade_dias,
-      prazoEntrega: cotacaoDb.prazo_entrega,
-      condicaoPagamento: cotacaoDb.condicao_pagamento,
-      observacoes: cotacaoDb.observacoes,
-      notaComplementar: notaComplementar || null,
-      contatoEmail,
-      contatoTelefone: orgRes.data?.telefone || null,
-      itens: (itensRes.data ?? []) as QuotationItemRow[],
-    });
-  } else {
-    // Fallback estruturado (nunca aceita HTML cru do cliente)
-    const itensSeguros = Array.isArray(payload.itens)
-      ? payload.itens.slice(0, 100).map((it) => ({
-          descricao: String(it?.descricao ?? '').slice(0, 200),
-          unidade: String(it?.unidade ?? 'un').slice(0, 20),
-          quantidade: safeNum(it?.quantidade),
-          valor_unitario: safeNum(it?.valor_unitario),
-        }))
-      : [];
-
-    emailContent = buildSafeEmailFromStructured({
-      tipo: payload.tipo === 'pedido' ? 'pedido' : 'cotacao',
-      numeroSequencial: Math.max(1, Math.floor(safeNum(payload.numero_sequencial) || 1)),
-      organizacaoNome: String(payload.organizacao_nome ?? 'AgroControl ERP').slice(0, 120),
-      fazendaNome: payload.fazenda_nome ? String(payload.fazenda_nome).slice(0, 120) : null,
-      fornecedorNome: String(payload.fornecedor_nome ?? 'Fornecedor').slice(0, 120),
-      dataEmissao: String(payload.data_emissao ?? new Date().toISOString().slice(0, 10)),
-      validadeDias: payload.validade_dias ? safeNum(payload.validade_dias) : null,
-      prazoEntrega: payload.prazo_entrega ? String(payload.prazo_entrega).slice(0, 120) : null,
-      condicaoPagamento: payload.condicao_pagamento
-        ? String(payload.condicao_pagamento).slice(0, 120)
-        : null,
-      observacoes: payload.observacoes ? String(payload.observacoes).slice(0, 2000) : null,
-      notaComplementar: notaComplementar || null,
-      contatoEmail: payload.contato_email ? String(payload.contato_email).slice(0, 200) : null,
-      contatoTelefone: payload.contato_telefone
-        ? String(payload.contato_telefone).slice(0, 60)
-        : null,
-      itens: itensSeguros,
-    });
+  if (cotErr) {
+    return jsonResponse(
+      { ok: false, error: 'Erro ao validar a cotação solicitada.' },
+      500,
+      corsHeaders,
+    );
   }
+
+  if (!cotacao) {
+    return jsonResponse(
+      { ok: false, error: 'Cotação não encontrada ou acesso negado.' },
+      404,
+      corsHeaders,
+    );
+  }
+
+  // Verificação explícita de vínculo na organização dona da cotação
+  const { data: membro, error: membroErr } = await userClient
+    .from('membros_organizacao')
+    .select('id, papel')
+    .eq('organizacao_id', cotacao.organizacao_id)
+    .eq('user_id', user.id)
+    .maybeSingle();
+
+  if (membroErr || !membro) {
+    return jsonResponse(
+      { ok: false, error: 'Usuário não pertence à organização desta cotação.' },
+      403,
+      corsHeaders,
+    );
+  }
+
+  if (membro.papel !== 'admin' && membro.papel !== 'gestor') {
+    return jsonResponse(
+      { ok: false, error: 'Apenas administradores ou gestores podem enviar cotações/pedidos.' },
+      403,
+      corsHeaders,
+    );
+  }
+
+  const [orgRes, fazRes, fornRes, itensRes] = await Promise.all([
+    userClient
+      .from('organizacoes')
+      .select('nome, email_contato, telefone')
+      .eq('id', cotacao.organizacao_id)
+      .single(),
+    cotacao.fazenda_id
+      ? userClient.from('fazendas').select('nome').eq('id', cotacao.fazenda_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    userClient
+      .from('fornecedores')
+      .select('nome_razao_social, nome_fantasia')
+      .eq('id', cotacao.fornecedor_id)
+      .maybeSingle(),
+    userClient
+      .from('cotacao_itens')
+      .select('descricao, unidade, quantidade, valor_unitario')
+      .eq('cotacao_id', cotacao.id)
+      .eq('organizacao_id', cotacao.organizacao_id),
+  ]);
+
+  const orgNome = orgRes.data?.nome || 'Produtor Rural';
+  const fornNome =
+    fornRes.data?.nome_fantasia || fornRes.data?.nome_razao_social || 'Fornecedor';
+  const contatoEmail = orgRes.data?.email_contato || null;
+
+  let effectiveReplyTo = replyToEmail;
+  if (!effectiveReplyTo && contatoEmail && isValidStrictEmail(contatoEmail)) {
+    effectiveReplyTo = contatoEmail;
+  }
+
+  const cotacaoDb = {
+    ...cotacao,
+    tipo: (cotacao.tipo === 'pedido' ? 'pedido' : 'cotacao') as 'cotacao' | 'pedido',
+  };
+
+  const emailContent = buildSafeEmailFromStructured({
+    tipo: cotacaoDb.tipo,
+    numeroSequencial: cotacaoDb.numero_sequencial,
+    organizacaoNome: orgNome,
+    fazendaNome: fazRes.data?.nome || null,
+    fornecedorNome: fornNome,
+    dataEmissao: cotacaoDb.data_emissao || todaySaoPauloISO(),
+    validadeDias: cotacaoDb.validade_dias,
+    prazoEntrega: cotacaoDb.prazo_entrega,
+    condicaoPagamento: cotacaoDb.condicao_pagamento,
+    observacoes: cotacaoDb.observacoes,
+    notaComplementar: notaComplementar || null,
+    contatoEmail,
+    contatoTelefone: orgRes.data?.telefone || null,
+    itens: (itensRes.data ?? []) as QuotationItemRow[],
+  });
 
   const finalSubject = (requestedSubject || emailContent.defaultSubject).slice(0, MAX_SUBJECT_LENGTH);
   if (containsHeaderInjection(finalSubject)) {
@@ -552,7 +526,7 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  const finalText = customText || emailContent.text;
+  const finalText = emailContent.text;
 
   // 5. Verificação de configuração do provedor Resend
   const resendApiKey = Deno.env.get('RESEND_API_KEY')?.trim();
@@ -645,35 +619,36 @@ Deno.serve(async (req: Request) => {
   }
 
   // 7. Atualizar banco somente após sucesso no envio
-  let updatedStatus: string | undefined;
-  if (cotacaoDb) {
-    const nextStatus = cotacaoDb.status === 'rascunho' ? 'enviada' : cotacaoDb.status;
-    updatedStatus = nextStatus;
+  const nextStatus =
+    cotacaoDb.status === 'rascunho'
+      ? cotacaoDb.tipo === 'pedido'
+        ? 'pedido_emitido'
+        : 'enviada'
+      : cotacaoDb.status;
 
-    const { error: updErr } = await userClient
-      .from('cotacoes')
-      .update({
-        email_destinatario: toEmail,
-        email_enviado_em: new Date().toISOString(),
-        assunto_email: finalSubject,
-        corpo_email: finalText,
-        status: nextStatus,
-      })
-      .eq('id', cotacaoDb.id)
-      .eq('organizacao_id', cotacaoDb.organizacao_id);
+  const { error: updErr } = await userClient
+    .from('cotacoes')
+    .update({
+      email_destinatario: toEmail,
+      email_enviado_em: new Date().toISOString(),
+      assunto_email: finalSubject,
+      corpo_email: finalText,
+      status: nextStatus,
+    })
+    .eq('id', cotacaoDb.id)
+    .eq('organizacao_id', cotacaoDb.organizacao_id);
 
-    if (updErr) {
-      return jsonResponse(
-        {
-          ok: true,
-          warning: 'E-mail enviado, mas houve falha ao registrar o histórico na cotação.',
-          id: resendData.id ?? null,
-          message: `E-mail enviado para ${toEmail}.`,
-        },
-        200,
-        corsHeaders,
-      );
-    }
+  if (updErr) {
+    return jsonResponse(
+      {
+        ok: true,
+        warning: 'E-mail enviado, mas houve falha ao registrar o histórico na cotação.',
+        id: resendData.id ?? null,
+        message: `E-mail enviado para ${toEmail}.`,
+      },
+      200,
+      corsHeaders,
+    );
   }
 
   return jsonResponse(
@@ -681,7 +656,7 @@ Deno.serve(async (req: Request) => {
       ok: true,
       configured: true,
       id: resendData.id ?? null,
-      status: updatedStatus,
+      status: nextStatus,
       message: `E-mail enviado com sucesso para ${toEmail}.`,
     },
     200,

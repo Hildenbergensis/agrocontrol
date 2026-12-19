@@ -222,7 +222,7 @@ export function SafrasCulturasTab() {
         id: safraForm.id,
         nome: safraForm.nome.trim(),
         data_inicio: safraForm.data_inicio,
-        data_fim: safraForm.data_fim || (safraForm.data_inicio as string),
+        data_fim: (safraForm.data_fim || null) as unknown as string,
         ativa: safraForm.ativa,
       });
       addToast({
@@ -777,7 +777,8 @@ export function SafrasCulturasTab() {
                       <div>
                         <h3 className="text-sm font-semibold text-slate-900">{s.nome}</h3>
                         <p className="mt-1 text-xs text-slate-500">
-                          {formatDateBR(s.data_inicio)} até {formatDateBR(s.data_fim)}
+                          {formatDateBR(s.data_inicio)}{' '}
+                          {s.data_fim ? `até ${formatDateBR(s.data_fim)}` : '• Em aberto'}
                         </p>
                       </div>
                       <Badge variant={s.ativa ? 'green' : 'slate'} dot>

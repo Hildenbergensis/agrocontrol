@@ -20,7 +20,7 @@ import type {
   TipoMovimentacaoEstoque,
 } from '../types/erp';
 import { useErp } from '../contexts/ErpContext';
-import { formatCurrencyBRL, formatDateBR, formatNumber } from '../lib/format';
+import { formatCurrencyBRL, formatDateBR, formatNumber, formatTimestampBR } from '../lib/format';
 import { Badge, Button, Card, EmptyState, Input, Modal, Select } from '../components/ui';
 import type { BadgeVariant } from '../components/ui';
 import { AjusteEstoqueModal } from '../components/estoque/AjusteEstoqueModal';
@@ -50,6 +50,15 @@ const MOVIMENTACAO_META: Record<
   ajuste_negativo: { label: 'Ajuste -', variant: 'red', sign: '-' },
   devolucao: { label: 'Devolução', variant: 'purple', sign: '+' },
 };
+
+function formatMovimentacaoData(raw: string | null | undefined): string {
+  if (!raw) return '—';
+  const trimmed = String(raw).trim();
+  if (trimmed.includes('T') || (trimmed.includes(' ') && trimmed.includes(':'))) {
+    return formatTimestampBR(trimmed);
+  }
+  return formatDateBR(trimmed);
+}
 
 function getStockStatus(insumo: Insumo): { label: string; variant: BadgeVariant; isAlert: boolean } {
   if (insumo.estoque_atual < 0) {
@@ -204,6 +213,17 @@ export function EstoquePage() {
         : null,
     [selectedNf, financeiroLancamentos],
   );
+
+  // L6: deriva vínculo de conta a pagar a partir de financeiroLancamentos (funciona em Demo e Supabase)
+  const contasByNfId = useMemo(() => {
+    const map = new Map<string, (typeof financeiroLancamentos)[number]>();
+    financeiroLancamentos.forEach((f) => {
+      if (f.nota_fiscal_entrada_id && !map.has(f.nota_fiscal_entrada_id)) {
+        map.set(f.nota_fiscal_entrada_id, f);
+      }
+    });
+    return map;
+  }, [financeiroLancamentos]);
 
   const tabs: Array<{ key: TabKey; label: string; icon: React.ReactNode; count?: number }> = [
     { key: 'posicao', label: 'Posição de Estoque', icon: <Layers className="h-4 w-4" />, count: summary.totalItens },
@@ -632,7 +652,7 @@ export function EstoquePage() {
                               {String(cot.numero_sequencial).padStart(4, '0')}
                             </Badge>
                           )}
-                          {nf.gerar_conta_pagar && <Badge variant="green">Conta a pagar</Badge>}
+                          {contasByNfId.has(nf.id) && <Badge variant="green">Conta a pagar</Badge>}
                         </div>
                         <p className="text-sm text-slate-700 font-medium truncate">
                           {forn?.nome_fantasia || forn?.nome_razao_social || 'Fornecedor não identificado'}
@@ -719,7 +739,7 @@ export function EstoquePage() {
                         return (
                           <tr key={mov.id} className="hover:bg-slate-50/70">
                             <td className="px-4 py-3 whitespace-nowrap text-slate-700">
-                              {formatDateBR(mov.data_movimentacao)}
+                              {formatMovimentacaoData(mov.data_movimentacao)}
                             </td>
                             <td className="px-4 py-3 whitespace-nowrap">
                               <Badge variant={meta.variant}>{meta.label}</Badge>
@@ -779,7 +799,7 @@ export function EstoquePage() {
                           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                             <Badge variant={meta.variant}>{meta.label}</Badge>
                             <span className="text-xs text-slate-500">
-                              {formatDateBR(mov.data_movimentacao)}
+                              {formatMovimentacaoData(mov.data_movimentacao)}
                             </span>
                           </div>
                           {mov.observacao && (
@@ -898,7 +918,16 @@ export function EstoquePage() {
                   <tbody className="divide-y divide-slate-100">
                     {selectedNfItems.map((it) => (
                       <tr key={it.id}>
-                        <td className="px-3 py-2 font-medium text-slate-900">{it.descricao}</td>
+                        <td className="px-3 py-2 font-medium text-slate-900">
+                          <div>{it.descricao}</div>
+                          {(it.lote_fabricante || it.data_validade) && (
+                            <div className="text-[11px] font-normal text-slate-500 mt-0.5">
+                              {it.lote_fabricante ? `Lote: ${it.lote_fabricante}` : ''}
+                              {it.lote_fabricante && it.data_validade ? ' • ' : ''}
+                              {it.data_validade ? `Val.: ${formatDateBR(it.data_validade)}` : ''}
+                            </div>
+                          )}
+                        </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
                           {formatNumber(it.quantidade, 2)} {it.unidade}
                         </td>

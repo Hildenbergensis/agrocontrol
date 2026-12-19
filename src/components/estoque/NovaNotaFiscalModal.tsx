@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -45,13 +45,13 @@ const CENTRO_CUSTO_OPTIONS: Array<{ value: CentroCustoTipo; label: string }> = [
 ];
 
 const FORMA_PAGAMENTO_OPTIONS = [
-  { value: 'Boleto', label: 'Boleto' },
+  { value: 'Boleto Bancário', label: 'Boleto Bancário' },
   { value: 'PIX', label: 'PIX' },
-  { value: 'Transferência', label: 'Transferência / TED' },
+  { value: 'Transferência / TED', label: 'Transferência / TED' },
   { value: 'Dinheiro', label: 'Dinheiro' },
-  { value: 'Cartão', label: 'Cartão' },
   { value: 'Cheque', label: 'Cheque' },
-  { value: 'Prazo Safra', label: 'Prazo Safra (Barter/CPR)' },
+  { value: 'Cartão / Financiamento', label: 'Cartão / Financiamento' },
+  { value: 'Prazo / Safra (Barter)', label: 'Prazo / Safra (Barter)' },
 ];
 
 function createEmptyItem(): DraftNfItem {
@@ -102,12 +102,13 @@ export function NovaNotaFiscalModal({
 
   const [gerarContaPagar, setGerarContaPagar] = useState(true);
   const [dataVencimento, setDataVencimento] = useState(addDaysISO(todayLocalISO(), 30));
-  const [formaPagamento, setFormaPagamento] = useState('Boleto');
+  const [formaPagamento, setFormaPagamento] = useState('Boleto Bancário');
   const [centroCustoTipo, setCentroCustoTipo] = useState<CentroCustoTipo>('fazenda');
   const [centroCustoAlvoId, setCentroCustoAlvoId] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const appliedInitialCotacaoRef = useRef<string | null>(null);
 
   const insumosMap = useMemo(() => new Map(insumos.map((i) => [i.id, i])), [insumos]);
   const ativosInsumos = useMemo(() => insumos.filter((i) => i.ativo), [insumos]);
@@ -149,7 +150,10 @@ export function NovaNotaFiscalModal({
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      appliedInitialCotacaoRef.current = null;
+      return;
+    }
     const hoje = todayLocalISO();
     setNumero('');
     setSerie('1');
@@ -161,17 +165,17 @@ export function NovaNotaFiscalModal({
     setObservacoes('');
     setGerarContaPagar(true);
     setDataVencimento(addDaysISO(hoje, 30));
-    setFormaPagamento('Boleto');
+    setFormaPagamento('Boleto Bancário');
     setCentroCustoTipo('fazenda');
     setCentroCustoAlvoId('');
     setError(null);
+    appliedInitialCotacaoRef.current = null;
 
-    if (initialCotacaoId && cotacoes.some((c) => c.id === initialCotacaoId)) {
-      const cot = cotacoes.find((c) => c.id === initialCotacaoId)!;
+    if (initialCotacaoId) {
       setCotacaoId(initialCotacaoId);
-      setFornecedorId(cot.fornecedor_id || ativosFornecedores[0]?.id || '');
-      setFazendaId(cot.fazenda_id || fazendas[0]?.id || '');
-      aplicarItensDaCotacao(initialCotacaoId, true);
+      setFornecedorId(ativosFornecedores[0]?.id || '');
+      setFazendaId(fazendas[0]?.id || '');
+      setItens([createEmptyItem()]);
     } else {
       setCotacaoId('');
       setFornecedorId(ativosFornecedores[0]?.id || '');
@@ -180,6 +184,24 @@ export function NovaNotaFiscalModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialCotacaoId]);
+
+  // L3: Aguarda cotacoes/cotacaoItens carregarem no deep-link /estoque?cotacaoId=...
+  useEffect(() => {
+    if (!open || !initialCotacaoId) return;
+    if (appliedInitialCotacaoRef.current === initialCotacaoId) return;
+    const cot = cotacoes.find((c) => c.id === initialCotacaoId);
+    if (!cot) return;
+
+    const linkedItems = cotacaoItens.filter((ci) => ci.cotacao_id === initialCotacaoId);
+    setCotacaoId(initialCotacaoId);
+    if (cot.fornecedor_id) setFornecedorId(cot.fornecedor_id);
+    if (cot.fazenda_id) setFazendaId(cot.fazenda_id);
+    if (linkedItems.length > 0) {
+      aplicarItensDaCotacao(initialCotacaoId, true);
+      appliedInitialCotacaoRef.current = initialCotacaoId;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialCotacaoId, cotacoes, cotacaoItens]);
 
   const totais = useMemo(() => {
     const produtos = itens.reduce((acc, item) => {
@@ -260,7 +282,6 @@ export function NovaNotaFiscalModal({
     }
 
     const itensValidados: NotaFiscalEntradaItemInput[] = [];
-    const lotesInfo: string[] = [];
 
     for (let i = 0; i < itens.length; i += 1) {
       const it = itens[i];
@@ -285,27 +306,15 @@ export function NovaNotaFiscalModal({
         unidade: ins.unidade,
         quantidade: qtd,
         valor_unitario: valUnit,
+        lote_fabricante: it.lote_fabricante.trim() || null,
+        data_validade: it.validade.trim() || null,
       });
-      if (it.lote_fabricante.trim() || it.validade.trim()) {
-        lotesInfo.push(
-          `${ins.nome}${it.lote_fabricante.trim() ? ` | Lote: ${it.lote_fabricante.trim()}` : ''}${
-            it.validade ? ` | Validade: ${it.validade.split('-').reverse().join('/')}` : ''
-          }`,
-        );
-      }
     }
 
-    const obsParts: string[] = [];
-    if (observacoes.trim()) obsParts.push(observacoes.trim());
-    if (lotesInfo.length > 0) obsParts.push(`Lotes/Validade: ${lotesInfo.join('; ')}`);
-    if (gerarContaPagar && centroCustoTipo !== 'fazenda') {
-      const ccLabel =
-        CENTRO_CUSTO_OPTIONS.find((o) => o.value === centroCustoTipo)?.label ?? centroCustoTipo;
-      const targetLabel = targetOptions.find((t) => t.value === centroCustoAlvoId)?.label;
-      obsParts.push(
-        `Centro de custo sugerido: ${ccLabel}${targetLabel ? ` (${targetLabel})` : ''}`,
-      );
-    }
+    const selectedTalhaoSafra =
+      centroCustoTipo === 'cultura_safra' && centroCustoAlvoId
+        ? talhaoSafras.find((ts) => ts.id === centroCustoAlvoId) ?? null
+        : null;
 
     setSaving(true);
     try {
@@ -320,10 +329,29 @@ export function NovaNotaFiscalModal({
         data_entrada: dataEntrada,
         valor_frete: totais.frete,
         valor_outros: totais.outros,
-        observacoes: obsParts.length > 0 ? obsParts.join('\n') : null,
+        observacoes: observacoes.trim() || null,
         gerar_conta_pagar: gerarContaPagar,
         data_vencimento_conta: gerarContaPagar ? dataVencimento : undefined,
         forma_pagamento: gerarContaPagar ? formaPagamento : undefined,
+        centro_custo_tipo: gerarContaPagar ? centroCustoTipo : undefined,
+        talhao_id:
+          gerarContaPagar && centroCustoTipo === 'talhao'
+            ? centroCustoAlvoId || null
+            : gerarContaPagar && centroCustoTipo === 'cultura_safra'
+              ? selectedTalhaoSafra?.talhao_id ?? null
+              : null,
+        talhao_safra_id:
+          gerarContaPagar && centroCustoTipo === 'cultura_safra'
+            ? centroCustoAlvoId || null
+            : null,
+        lote_animal_id:
+          gerarContaPagar && centroCustoTipo === 'lote_animal'
+            ? centroCustoAlvoId || null
+            : null,
+        maquina_id:
+          gerarContaPagar && centroCustoTipo === 'maquina'
+            ? centroCustoAlvoId || null
+            : null,
         itens: itensValidados,
       });
 
@@ -732,11 +760,6 @@ export function NovaNotaFiscalModal({
                   onChange={(e) => setCentroCustoAlvoId(e.target.value)}
                   options={[{ value: '', label: 'Selecione…' }, ...targetOptions]}
                 />
-              )}
-              {centroCustoTipo !== 'fazenda' && (
-                <p className="sm:col-span-2 lg:col-span-4 text-[11px] text-slate-500">
-                  Obs.: o lançamento é criado vinculado à fazenda da NF e o centro de custo detalhado selecionado é registrado nas observações.
-                </p>
               )}
             </div>
           )}

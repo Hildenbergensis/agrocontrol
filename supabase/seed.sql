@@ -512,12 +512,12 @@ BEGIN
         centro_custo_tipo, fazenda_id, talhao_id, talhao_safra_id
     )
     VALUES
-        (v_org_id, 'pagar', 'NF 45821 - Parcela 1/2 Defensivos/NPK (Coplacana)', 'insumos', 9300.00, DATE '2026-01-10', DATE '2026-02-09', DATE '2026-02-09', 'pago', 'boleto', v_forn_coplacana_id, v_nf1_id, 'cultura_safra', v_fazenda_id, v_talhao_soja_id, v_ts_soja_id),
-        (v_org_id, 'pagar', 'NF 45821 - Parcela 2/2 Defensivos/NPK (Coplacana)', 'insumos', 9300.00, DATE '2026-01-10', DATE '2026-03-11', NULL, 'pendente', 'boleto', v_forn_coplacana_id, v_nf1_id, 'cultura_safra', v_fazenda_id, v_talhao_soja_id, v_ts_soja_id),
-        (v_org_id, 'pagar', 'NF 19204 - Ração Proteica Vacas Leiteiras', 'racao_manejo', 5160.00, DATE '2026-01-19', DATE '2026-02-20', NULL, 'pendente', 'pix', v_forn_vet_id, v_nf2_id, 'lote_animal', v_fazenda_id, v_talhao_pasto_id, NULL),
-        (v_org_id, 'pagar', 'Serviço de análise de solo Talhão Leste', 'servicos_terceiros', 980.00, DATE '2026-01-05', DATE '2026-01-25', DATE '2026-01-24', 'pago', 'pix', NULL, NULL, 'cultura_safra', v_fazenda_id, v_talhao_milho_id, v_ts_milho_id),
-        (v_org_id, 'pagar', 'Manutenção elétrica e troca de filtros S430', 'manutencao', 2450.00, DATE '2026-02-01', DATE '2026-02-28', NULL, 'pendente', 'cartao', NULL, NULL, 'maquina', v_fazenda_id, NULL, NULL),
-        (v_org_id, 'pagar', 'Energia elétrica rural — Janeiro/2026', 'administrativo', 1320.00, DATE '2026-02-02', DATE '2026-02-15', DATE '2026-02-14', 'pago', 'boleto', NULL, NULL, 'administrativo', v_fazenda_id, NULL, NULL);
+        (v_org_id, 'pagar', 'NF 45821 - Parcela 1/2 Defensivos/NPK (Coplacana)', 'Insumos Agrícolas', 9300.00, DATE '2026-01-10', DATE '2026-02-09', DATE '2026-02-09', 'pago', 'Boleto Bancário', v_forn_coplacana_id, v_nf1_id, 'cultura_safra', v_fazenda_id, v_talhao_soja_id, v_ts_soja_id),
+        (v_org_id, 'pagar', 'NF 45821 - Parcela 2/2 Defensivos/NPK (Coplacana)', 'Insumos Agrícolas', 9300.00, DATE '2026-01-10', DATE '2026-03-11', NULL, 'pendente', 'Boleto Bancário', v_forn_coplacana_id, v_nf1_id, 'cultura_safra', v_fazenda_id, v_talhao_soja_id, v_ts_soja_id),
+        (v_org_id, 'pagar', 'NF 19204 - Ração Proteica Vacas Leiteiras', 'Ração e Nutrição Animal', 5160.00, DATE '2026-01-19', DATE '2026-02-20', NULL, 'pendente', 'PIX', v_forn_vet_id, v_nf2_id, 'lote_animal', v_fazenda_id, v_talhao_pasto_id, NULL),
+        (v_org_id, 'pagar', 'Serviço de análise de solo Talhão Leste', 'Serviços Terceirizados', 980.00, DATE '2026-01-05', DATE '2026-01-25', DATE '2026-01-24', 'pago', 'PIX', NULL, NULL, 'cultura_safra', v_fazenda_id, v_talhao_milho_id, v_ts_milho_id),
+        (v_org_id, 'pagar', 'Manutenção elétrica e troca de filtros S430', 'Manutenção de Máquinas', 2450.00, DATE '2026-02-01', DATE '2026-02-28', NULL, 'pendente', 'Cartão / Financiamento', NULL, NULL, 'maquina', v_fazenda_id, NULL, NULL),
+        (v_org_id, 'pagar', 'Energia elétrica rural — Janeiro/2026', 'Energia e Água', 1320.00, DATE '2026-02-02', DATE '2026-02-15', DATE '2026-02-14', 'pago', 'Boleto Bancário', NULL, NULL, 'administrativo', v_fazenda_id, NULL, NULL);
 
     -- Vincula lote_animal_id / maquina_id específicos nos lançamentos correspondentes
     UPDATE public.financeiro_lancamentos
@@ -538,10 +538,10 @@ BEGIN
         centro_custo_tipo, fazenda_id, talhao_id, talhao_safra_id, lote_animal_id
     )
     VALUES
-        (v_org_id, 'receber', 'Venda Café Arábica — 150 sacas (Cooperativa)', 'venda_producao', 195000.00, DATE '2026-01-20', DATE '2026-02-05', DATE '2026-02-05', 'recebido', 'ted', v_cli_coop_id, '00001201', '1', '35260112345678000100550010000012011000012010', DATE '2026-01-20', 150, 'saca', 'cultura_safra', v_fazenda_id, v_talhao_cafe_id, v_ts_cafe_id, NULL),
-        (v_org_id, 'receber', 'Entrega Leite Janeiro — 8.200 L (Serra Azul)', 'venda_leite', 22140.00, DATE '2026-02-01', DATE '2026-02-12', DATE '2026-02-12', 'recebido', 'pix', v_cli_laticinio_id, '00001205', '1', '35260212345678000100550010000012051000012050', DATE '2026-02-01', 8200, 'litro', 'lote_animal', v_fazenda_id, v_talhao_pasto_id, NULL, v_lote_leite_id),
-        (v_org_id, 'receber', 'Venda 8 novilhos Nelore — 120 @ (Frigorífico)', 'venda_gado', 36000.00, DATE '2026-02-08', DATE '2026-02-25', NULL, 'pendente', 'ted', v_cli_frigorifico_id, '00001209', '1', '35260212345678000100550010000012091000012090', DATE '2026-02-08', 120, 'arroba', 'lote_animal', v_fazenda_id, v_talhao_pasto_id, NULL, v_lote_corte_id),
-        (v_org_id, 'receber', 'Contrato futuro Soja — Adiantamento 200 sacas', 'venda_producao', 26000.00, DATE '2026-02-10', DATE '2026-03-05', NULL, 'pendente', 'ted', v_cli_coop_id, NULL, NULL, NULL, NULL, 200, 'saca', 'cultura_safra', v_fazenda_id, v_talhao_soja_id, v_ts_soja_id, NULL);
+        (v_org_id, 'receber', 'Venda Café Arábica — 150 sacas (Cooperativa)', 'Venda de Café / Perene', 195000.00, DATE '2026-01-20', DATE '2026-02-05', DATE '2026-02-05', 'recebido', 'Transferência / TED', v_cli_coop_id, '00001201', '1', '35260112345678000100550010000012011000012010', DATE '2026-01-20', 150, 'saca', 'cultura_safra', v_fazenda_id, v_talhao_cafe_id, v_ts_cafe_id, NULL),
+        (v_org_id, 'receber', 'Entrega Leite Janeiro — 8.200 L (Serra Azul)', 'Venda de Leite', 22140.00, DATE '2026-02-01', DATE '2026-02-12', DATE '2026-02-12', 'recebido', 'PIX', v_cli_laticinio_id, '00001205', '1', '35260212345678000100550010000012051000012050', DATE '2026-02-01', 8200, 'L', 'lote_animal', v_fazenda_id, v_talhao_pasto_id, NULL, v_lote_leite_id),
+        (v_org_id, 'receber', 'Venda 8 novilhos Nelore — 120 @ (Frigorífico)', 'Venda de Gado / Arroba', 36000.00, DATE '2026-02-08', DATE '2026-02-25', NULL, 'pendente', 'Transferência / TED', v_cli_frigorifico_id, '00001209', '1', '35260212345678000100550010000012091000012090', DATE '2026-02-08', 120, '@', 'lote_animal', v_fazenda_id, v_talhao_pasto_id, NULL, v_lote_corte_id),
+        (v_org_id, 'receber', 'Contrato futuro Soja — Adiantamento 200 sacas', 'Venda de Grãos', 26000.00, DATE '2026-02-10', DATE '2026-03-05', NULL, 'pendente', 'Transferência / TED', v_cli_coop_id, NULL, NULL, NULL, NULL, 200, 'saca', 'cultura_safra', v_fazenda_id, v_talhao_soja_id, v_ts_soja_id, NULL);
 
     RAISE NOTICE 'Seed aplicado com sucesso para a organização % (Sítio Boa Esperança — Piracicaba/SP).', v_org_id;
 END;

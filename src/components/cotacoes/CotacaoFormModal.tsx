@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import type { Cotacao, CotacaoItem, TipoCotacao, UnidadeInsumo } from '../../types/erp';
 import { useErp } from '../../contexts/ErpContext';
@@ -83,8 +83,18 @@ export function CotacaoFormModal({
 
   const insumosAtivos = useMemo(() => insumos.filter((i) => i.ativo), [insumos]);
 
+  const prevOpenRef = useRef<boolean>(false);
+  const prevEditingIdRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    const currentEditingId = editingCotacao?.id ?? null;
+    const justOpened = open && !prevOpenRef.current;
+    const switchedRecord = open && currentEditingId !== prevEditingIdRef.current;
+
+    prevOpenRef.current = open;
+    prevEditingIdRef.current = currentEditingId;
+
+    if (!justOpened && !switchedRecord) return;
     setFormError(null);
 
     if (editingCotacao) {

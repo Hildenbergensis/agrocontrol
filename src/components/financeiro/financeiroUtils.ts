@@ -222,8 +222,8 @@ export function escapeCsvCell(value: string | number | null | undefined): string
   if (value === null || value === undefined) return '';
   let str = String(value);
 
-  // Previne formula injection prefixando qualquer valor que comece com =, +, -, @, \t ou \r
-  if (/^[=+\-@\t\r]/.test(str)) {
+  // Previne formula injection prefixando qualquer valor que comece com =, +, -, @ (mesmo após espaços) ou \t, \r, \n
+  if (/^\s*[=+\-@]|^[\t\r\n]/.test(str)) {
     str = `'${str}`;
   }
 

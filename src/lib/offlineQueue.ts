@@ -9,14 +9,14 @@ const DB_NAME = 'agrocontrol_offline_db';
 const DB_VERSION = 1;
 const STORE_QUEUE = 'pending_apontamentos';
 const STORE_SNAPSHOT = 'reference_snapshot';
-const SNAPSHOT_KEY = 'current';
 
 const LS_QUEUE_KEY = 'agrocontrol_pending_apontamentos_v1';
-const LS_SNAPSHOT_KEY = 'agrocontrol_reference_snapshot_v1';
+const LS_SNAPSHOT_PREFIX = 'agrocontrol_reference_snapshot_v2:';
+const LEGACY_LS_SNAPSHOT_KEY = 'agrocontrol_reference_snapshot_v1';
 
 // Fallback em memória caso IndexedDB e localStorage estejam indisponíveis (ex.: testes Node)
 const memoryQueue = new Map<string, PendingOfflineApontamento>();
-let memorySnapshot: SnapshotDadosErp | null = null;
+const memorySnapshots = new Map<string, SnapshotDadosErp>();
 
 function hasIndexedDb(): boolean {
   return typeof indexedDB !== 'undefined' && indexedDB !== null;
@@ -28,6 +28,10 @@ function hasLocalStorage(): boolean {
   } catch {
     return false;
   }
+}
+
+function snapshotStorageKey(orgId: string): string {
+  return `snapshot:${orgId}`;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -76,12 +80,14 @@ function writeLsQueue(items: PendingOfflineApontamento[]): void {
 
 export async function enqueueApontamento(
   payload: RegistrarApontamentoInput,
+  organizacaoId: string,
 ): Promise<PendingOfflineApontamento> {
   const client_uuid = payload.client_uuid || generateUuid();
   const entry: PendingOfflineApontamento = {
     client_uuid,
+    organizacao_id: organizacaoId,
     created_at: new Date().toISOString(),
-    payload: { ...payload, client_uuid },
+    payload: { ...payload, client_uuid, origem_offline: true },
     tentativas: 0,
   };
 
@@ -107,24 +113,33 @@ export async function enqueueApontamento(
   return entry;
 }
 
-export async function listPendingApontamentos(): Promise<PendingOfflineApontamento[]> {
+export async function listPendingApontamentos(
+  organizacaoId?: string | null,
+): Promise<PendingOfflineApontamento[]> {
+  let items: PendingOfflineApontamento[] = [];
+
   if (hasIndexedDb()) {
     try {
       const db = await openDb();
-      const items = await new Promise<PendingOfflineApontamento[]>((resolve, reject) => {
+      items = await new Promise<PendingOfflineApontamento[]>((resolve, reject) => {
         const tx = db.transaction(STORE_QUEUE, 'readonly');
         const req = tx.objectStore(STORE_QUEUE).getAll();
         req.onsuccess = () => resolve((req.result as PendingOfflineApontamento[]) ?? []);
         req.onerror = () => reject(req.error);
       });
       db.close();
-      return items.sort((a, b) => a.created_at.localeCompare(b.created_at));
     } catch {
-      // Fallback
+      items = readLsQueue();
     }
+  } else {
+    items = readLsQueue();
   }
 
-  return readLsQueue().sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const filtered = organizacaoId
+    ? items.filter((item) => item.organizacao_id === organizacaoId)
+    : items;
+
+  return filtered.sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
 export async function removePendingApontamento(clientUuid: string): Promise<void> {
@@ -182,13 +197,19 @@ export async function updatePendingError(clientUuid: string, erro: string): Prom
   writeLsQueue(queue);
 }
 
-export async function saveReferenceSnapshot(snapshot: SnapshotDadosErp): Promise<void> {
+export async function saveReferenceSnapshot(
+  organizacaoId: string,
+  snapshot: SnapshotDadosErp,
+): Promise<void> {
+  if (!organizacaoId) return;
+  const key = snapshotStorageKey(organizacaoId);
+
   if (hasIndexedDb()) {
     try {
       const db = await openDb();
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_SNAPSHOT, 'readwrite');
-        tx.objectStore(STORE_SNAPSHOT).put(snapshot, SNAPSHOT_KEY);
+        tx.objectStore(STORE_SNAPSHOT).put(snapshot, key);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
@@ -201,27 +222,34 @@ export async function saveReferenceSnapshot(snapshot: SnapshotDadosErp): Promise
 
   if (hasLocalStorage()) {
     try {
-      localStorage.setItem(LS_SNAPSHOT_KEY, JSON.stringify(snapshot));
+      localStorage.setItem(`${LS_SNAPSHOT_PREFIX}${organizacaoId}`, JSON.stringify(snapshot));
       return;
     } catch {
       // Fallback em memória
     }
   }
-  memorySnapshot = snapshot;
+  memorySnapshots.set(key, snapshot);
 }
 
-export async function loadReferenceSnapshot(): Promise<SnapshotDadosErp | null> {
+export async function loadReferenceSnapshot(
+  organizacaoId: string,
+): Promise<SnapshotDadosErp | null> {
+  if (!organizacaoId) return null;
+  const key = snapshotStorageKey(organizacaoId);
+
   if (hasIndexedDb()) {
     try {
       const db = await openDb();
       const result = await new Promise<SnapshotDadosErp | null>((resolve, reject) => {
         const tx = db.transaction(STORE_SNAPSHOT, 'readonly');
-        const req = tx.objectStore(STORE_SNAPSHOT).get(SNAPSHOT_KEY);
+        const req = tx.objectStore(STORE_SNAPSHOT).get(key);
         req.onsuccess = () => resolve((req.result as SnapshotDadosErp) ?? null);
         req.onerror = () => reject(req.error);
       });
       db.close();
-      if (result) return result;
+      if (result && (!result.organizacao || result.organizacao.id === organizacaoId)) {
+        return result;
+      }
     } catch {
       // Fallback
     }
@@ -229,11 +257,67 @@ export async function loadReferenceSnapshot(): Promise<SnapshotDadosErp | null> 
 
   if (hasLocalStorage()) {
     try {
-      const raw = localStorage.getItem(LS_SNAPSHOT_KEY);
-      if (raw) return JSON.parse(raw) as SnapshotDadosErp;
+      const raw = localStorage.getItem(`${LS_SNAPSHOT_PREFIX}${organizacaoId}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SnapshotDadosErp;
+        if (!parsed.organizacao || parsed.organizacao.id === organizacaoId) {
+          return parsed;
+        }
+      }
     } catch {
       return null;
     }
   }
-  return memorySnapshot;
+  return memorySnapshots.get(key) ?? null;
+}
+
+/**
+ * Remove snapshots cacheados localmente (usado no logout para evitar vazamento cross-tenant
+ * em dispositivos compartilhados).
+ */
+export async function clearReferenceSnapshot(organizacaoId?: string | null): Promise<void> {
+  if (hasIndexedDb()) {
+    try {
+      const db = await openDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_SNAPSHOT, 'readwrite');
+        const store = tx.objectStore(STORE_SNAPSHOT);
+        if (organizacaoId) {
+          store.delete(snapshotStorageKey(organizacaoId));
+        } else {
+          store.clear();
+        }
+        store.delete('current'); // limpa eventual chave legada
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch {
+      // continua limpando localStorage/memória
+    }
+  }
+
+  if (hasLocalStorage()) {
+    try {
+      localStorage.removeItem(LEGACY_LS_SNAPSHOT_KEY);
+      if (organizacaoId) {
+        localStorage.removeItem(`${LS_SNAPSHOT_PREFIX}${organizacaoId}`);
+      } else {
+        const toDelete: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(LS_SNAPSHOT_PREFIX)) toDelete.push(k);
+        }
+        toDelete.forEach((k) => localStorage.removeItem(k));
+      }
+    } catch {
+      // ignora
+    }
+  }
+
+  if (organizacaoId) {
+    memorySnapshots.delete(snapshotStorageKey(organizacaoId));
+  } else {
+    memorySnapshots.clear();
+  }
 }

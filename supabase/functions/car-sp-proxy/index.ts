@@ -10,6 +10,7 @@ const SICAR_WFS_URL = 'https://geoserver.car.gov.br/geoserver/sicar/wfs';
 const SICAR_LAYER = 'sicar:sicar_imoveis_sp';
 const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_COORDINATE_POINTS = 50_000;
+const MAX_WFS_RESPONSE_BYTES = 5 * 1024 * 1024; // 5 MB
 const CAR_SP_STRICT_REGEX = /^SP-\d{7}-[A-F0-9]{32}$/i;
 
 type GeoJsonPolygon = {
@@ -142,6 +143,49 @@ function safePositiveNumber(value: unknown): number | undefined {
   return Number(n.toFixed(4));
 }
 
+async function readResponseTextWithLimit(res: Response, maxBytes: number): Promise<string> {
+  const declaredLen = Number(res.headers.get('content-length') ?? '');
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    throw new Error('WFS_RESPONSE_TOO_LARGE');
+  }
+
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new Error('WFS_RESPONSE_TOO_LARGE');
+    }
+    return text;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('WFS_RESPONSE_TOO_LARGE');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(merged);
+}
+
 Deno.serve(async (req: Request): Promise<Response> => {
   const corsHeaders = buildCorsHeaders(req);
 
@@ -264,12 +308,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
   try {
     const upstreamRes = await fetch(wfsUrl.toString(), {
       method: 'GET',
+      redirect: 'manual',
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
         'User-Agent': 'AgroControl-ERP-CAR-SP-Proxy/1.0',
       },
     });
+
+    if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+      return jsonResponse(
+        {
+          error:
+            'Redirecionamento inesperado bloqueado por segurança ao consultar o GeoServer público do SICAR-SP. Utilize a importação direta de GeoJSON/KML.',
+        },
+        502,
+        corsHeaders,
+      );
+    }
 
     if (!upstreamRes.ok) {
       return jsonResponse(
@@ -294,7 +350,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       );
     }
 
-    const data = (await upstreamRes.json()) as {
+    const rawBody = await readResponseTextWithLimit(upstreamRes, MAX_WFS_RESPONSE_BYTES);
+    const data = JSON.parse(rawBody) as {
       type?: string;
       features?: Array<{
         geometry?: unknown;
@@ -350,6 +407,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
       corsHeaders,
     );
   } catch (err) {
+    if (err instanceof Error && err.message === 'WFS_RESPONSE_TOO_LARGE') {
+      return jsonResponse(
+        {
+          error:
+            'A resposta do SICAR-SP excedeu o limite de segurança (5 MB). Baixe e importe o arquivo GeoJSON/KML simplificado pelo portal consulta.car.gov.br ou DataGEO.',
+        },
+        502,
+        corsHeaders,
+      );
+    }
+
     if (err instanceof Error && err.name === 'AbortError') {
       return jsonResponse(
         {

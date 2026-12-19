@@ -225,6 +225,7 @@ export function CalendarioPage() {
     maquinas,
     fornecedores,
     clientes,
+    selectedFazendaId,
   } = useErp();
 
   const hojeISO = todayLocalISO();
@@ -302,9 +303,27 @@ export function CalendarioPage() {
     [fazendas, talhoes, safras, culturas, talhaoSafras, lotesAnimais, maquinas],
   );
 
-  // Resumo do mês (independe dos chips de camada para refletir o mês completo)
+  const selectedFazendaNome = useMemo(() => {
+    if (selectedFazendaId === 'all') return null;
+    return fazendas.find((f) => f.id === selectedFazendaId)?.nome ?? null;
+  }, [selectedFazendaId, fazendas]);
+
+  // Filtra eventos conforme o seletor global de fazenda (lançamentos administrativos sem fazenda permanecem visíveis)
+  const eventosDaFazenda = useMemo(() => {
+    if (selectedFazendaId === 'all') return eventosCalendario;
+    return eventosCalendario.filter((ev) => {
+      if (ev.origemTipo === 'financeiro') {
+        const lanc = finMap.get(ev.origemId);
+        return !lanc || !lanc.fazenda_id || lanc.fazenda_id === selectedFazendaId;
+      }
+      const atv = atvMap.get(ev.origemId);
+      return atv ? atv.fazenda_id === selectedFazendaId : false;
+    });
+  }, [eventosCalendario, selectedFazendaId, finMap, atvMap]);
+
+  // Resumo do mês (independe dos chips de camada para refletir o mês completo da fazenda selecionada)
   const monthSummary = useMemo(() => {
-    const evsMes = eventosCalendario.filter((e) => e.data.slice(0, 7) === monthKey);
+    const evsMes = eventosDaFazenda.filter((e) => e.data.slice(0, 7) === monthKey);
     const totalPagar = evsMes
       .filter((e) => e.tipo === 'pagar')
       .reduce((s, e) => s + (e.valor ?? 0), 0);
@@ -314,11 +333,11 @@ export function CalendarioPage() {
     const countDefensivo = evsMes.filter((e) => e.tipo === 'defensivo').length;
     const countAdubo = evsMes.filter((e) => e.tipo === 'adubo').length;
     return { totalPagar, totalReceber, countDefensivo, countAdubo, totalEventos: evsMes.length };
-  }, [eventosCalendario, monthKey]);
+  }, [eventosDaFazenda, monthKey]);
 
   const filteredEventos = useMemo(
-    () => eventosCalendario.filter((e) => activeLayers.has(e.tipo)),
-    [eventosCalendario, activeLayers],
+    () => eventosDaFazenda.filter((e) => activeLayers.has(e.tipo)),
+    [eventosDaFazenda, activeLayers],
   );
 
   const eventosByDate = useMemo(() => {
@@ -355,14 +374,14 @@ export function CalendarioPage() {
 
   const selectedDayEventos = useMemo(() => {
     if (!selectedDate) return [];
-    const list = eventosCalendario.filter((e) => e.data.slice(0, 10) === selectedDate);
+    const list = eventosDaFazenda.filter((e) => e.data.slice(0, 10) === selectedDate);
     if (focusedEventoId) {
       const focused = list.find((e) => e.id === focusedEventoId);
       const rest = list.filter((e) => e.id !== focusedEventoId);
       return focused ? [focused, ...rest] : list;
     }
     return list;
-  }, [selectedDate, focusedEventoId, eventosCalendario]);
+  }, [selectedDate, focusedEventoId, eventosDaFazenda]);
 
   const openDay = (iso: string, eventoId?: string) => {
     setSelectedDate(iso);
@@ -711,6 +730,11 @@ export function CalendarioPage() {
             >
               Mostrar todas
             </button>
+          )}
+          {selectedFazendaNome && (
+            <Badge variant="green" className="ml-auto">
+              Fazenda: {selectedFazendaNome}
+            </Badge>
           )}
         </div>
       </Card>

@@ -31,6 +31,8 @@ import {
   TIPO_COTACAO_LABEL,
 } from '../components/cotacoes/cotacoesMeta';
 
+const EMPTY_ITENS: CotacaoItem[] = [];
+
 function getNextStatusAction(
   cotacao: Cotacao,
 ): { nextStatus: StatusCotacao; label: string } | null {
@@ -626,7 +628,7 @@ export function CotacoesPage() {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         editingCotacao={editingCotacao}
-        editingItens={editingCotacao ? (itensByCotacao.get(editingCotacao.id) ?? []) : []}
+        editingItens={editingCotacao ? (itensByCotacao.get(editingCotacao.id) ?? EMPTY_ITENS) : EMPTY_ITENS}
         defaultTipo={defaultTipo}
       />
 
@@ -635,7 +637,7 @@ export function CotacoesPage() {
         open={Boolean(emailCotacao)}
         onClose={() => setEmailCotacao(null)}
         cotacao={emailCotacao}
-        itens={emailCotacao ? (itensByCotacao.get(emailCotacao.id) ?? []) : []}
+        itens={emailCotacao ? (itensByCotacao.get(emailCotacao.id) ?? EMPTY_ITENS) : EMPTY_ITENS}
       />
 
       {/* Modal Confirmação de Exclusão */}

@@ -134,6 +134,25 @@ WITH manejo_por_lote AS (
       AND a.status <> 'cancelada'
     GROUP BY a.lote_animal_id
 ),
+maquinas_por_lote AS (
+    SELECT
+        a.lote_animal_id,
+        COALESCE(
+            SUM(
+                CASE
+                    WHEN COALESCE(a.custo_maquina, 0) > 0 THEN a.custo_maquina
+                    ELSE COALESCE(a.horas_maquina, 0) * COALESCE(m.custo_hora_estimado, 0)
+                END
+            ),
+            0
+        )::numeric(16,2) AS custo_maquinas
+    FROM public.atividades AS a
+    LEFT JOIN public.maquinas AS m
+        ON m.id = a.maquina_id
+    WHERE a.lote_animal_id IS NOT NULL
+      AND a.status <> 'cancelada'
+    GROUP BY a.lote_animal_id
+),
 financeiro_por_lote AS (
     SELECT
         fl.lote_animal_id,
@@ -163,9 +182,11 @@ base AS (
         la.producao_acumulada,
         la.status,
         COALESCE(mp.custo_insumos_manejo, 0)::numeric(16,2) AS custo_insumos_manejo,
+        COALESCE(mq.custo_maquinas, 0)::numeric(16,2) AS custo_maquinas,
         COALESCE(fn.custo_financeiro_direto, 0)::numeric(16,2) AS custo_financeiro_direto,
         (
             COALESCE(mp.custo_insumos_manejo, 0)
+            + COALESCE(mq.custo_maquinas, 0)
             + COALESCE(fn.custo_financeiro_direto, 0)
         )::numeric(16,2) AS custo_total,
         COALESCE(fn.receita_total, 0)::numeric(16,2) AS receita_total
@@ -174,6 +195,7 @@ base AS (
     LEFT JOIN public.talhoes AS t ON t.id = la.talhao_id
     LEFT JOIN public.safras AS s ON s.id = la.safra_id
     LEFT JOIN manejo_por_lote AS mp ON mp.lote_animal_id = la.id
+    LEFT JOIN maquinas_por_lote AS mq ON mq.lote_animal_id = la.id
     LEFT JOIN financeiro_por_lote AS fn ON fn.lote_animal_id = la.id
 )
 SELECT
@@ -194,6 +216,7 @@ SELECT
     b.producao_acumulada,
     b.status,
     b.custo_insumos_manejo,
+    b.custo_maquinas,
     b.custo_financeiro_direto,
     b.custo_total,
     round((b.custo_total / NULLIF(b.quantidade_cabecas, 0))::numeric, 2) AS custo_por_cabeca,
@@ -203,7 +226,7 @@ SELECT
 FROM base AS b;
 
 COMMENT ON VIEW public.vw_custo_por_lote_animal IS
-    'Custos de insumos de manejo e financeiro direto, receita, margem bruta e custo por cabeça/unidade produzida por lote animal.';
+    'Custos de insumos de manejo, máquinas e financeiro direto, receita, margem bruta e custo por cabeça/unidade produzida por lote animal.';
 
 -- ----------------------------------------------------------------------------
 -- 3. vw_calendario_eventos
@@ -229,6 +252,7 @@ SELECT
 FROM public.financeiro_lancamentos AS fl
 LEFT JOIN public.fornecedores AS forn ON forn.id = fl.fornecedor_id
 LEFT JOIN public.clientes AS cli ON cli.id = fl.cliente_id
+WHERE fl.status <> 'cancelado'
 
 UNION ALL
 
@@ -258,7 +282,8 @@ SELECT
 FROM public.atividades AS a
 INNER JOIN public.fazendas AS f ON f.id = a.fazenda_id
 LEFT JOIN public.talhoes AS t ON t.id = a.talhao_id
-LEFT JOIN public.lotes_animais AS la ON la.id = a.lote_animal_id;
+LEFT JOIN public.lotes_animais AS la ON la.id = a.lote_animal_id
+WHERE a.status <> 'cancelada';
 
 COMMENT ON VIEW public.vw_calendario_eventos IS
-    'União tipada de vencimentos financeiros (pagar/receber) e atividades operacionais (defensivo, adubo, manejo_animal, outra_atividade).';
+    'União tipada de vencimentos financeiros (pagar/receber) e atividades operacionais (defensivo, adubo, manejo_animal, outra_atividade), excluindo registros cancelados.';

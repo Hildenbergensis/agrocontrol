@@ -26,16 +26,48 @@ export function formatNumber(value: number | null | undefined, decimals = 2): st
 }
 
 /**
- * Formata uma data `YYYY-MM-DD` (ou ISO timestamp) para `DD/MM/YYYY` sem deslocamento de timezone UTC.
+ * Formata uma data `YYYY-MM-DD` (sem deslocamento UTC) ou timestamp ISO/UTC completo (`...T...`)
+ * convertido corretamente para a data local do usuário (evita virar o dia após 21h BRT).
  */
 export function formatDateBR(isoDate: string | null | undefined): string {
   if (!isoDate) return '—';
-  const datePart = isoDate.slice(0, 10);
+  const raw = String(isoDate).trim();
+  if (!raw) return '—';
+
+  // Timestamps completos com hora/timezone: converte para o fuso local antes de formatar
+  if (raw.includes('T') || (raw.includes(' ') && raw.includes(':'))) {
+    const dt = new Date(raw.includes('T') ? raw : raw.replace(' ', 'T'));
+    if (!Number.isNaN(dt.getTime())) {
+      const day = String(dt.getDate()).padStart(2, '0');
+      const month = String(dt.getMonth() + 1).padStart(2, '0');
+      const year = dt.getFullYear();
+      return `${day}/${month}/${year}`;
+    }
+  }
+
+  const datePart = raw.slice(0, 10);
   const parts = datePart.split('-');
-  if (parts.length !== 3) return isoDate;
+  if (parts.length !== 3) return raw;
   const [year, month, day] = parts;
-  if (!year || !month || !day) return isoDate;
+  if (!year || !month || !day) return raw;
   return `${day.padStart(2, '0')}/${month.padStart(2, '0')}/${year}`;
+}
+
+/**
+ * Formata um timestamp ISO/UTC para `DD/MM/YYYY HH:mm` no fuso horário local.
+ */
+export function formatTimestampBR(isoTimestamp: string | null | undefined): string {
+  if (!isoTimestamp) return '—';
+  const raw = String(isoTimestamp).trim();
+  if (!raw) return '—';
+  const dt = new Date(raw.includes('T') ? raw : raw.replace(' ', 'T'));
+  if (Number.isNaN(dt.getTime())) return formatDateBR(raw);
+  const day = String(dt.getDate()).padStart(2, '0');
+  const month = String(dt.getMonth() + 1).padStart(2, '0');
+  const year = dt.getFullYear();
+  const hours = String(dt.getHours()).padStart(2, '0');
+  const minutes = String(dt.getMinutes()).padStart(2, '0');
+  return `${day}/${month}/${year} ${hours}:${minutes}`;
 }
 
 /**

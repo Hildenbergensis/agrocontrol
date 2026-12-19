@@ -9,7 +9,7 @@ import {
   escapeHtml,
   isValidCarCodeSp,
 } from '../lib/calculations';
-import { addDaysISO, formatDateBR } from '../lib/format';
+import { addDaysISO, formatDateBR, formatTimestampBR } from '../lib/format';
 import { createDemoSeed } from '../data/demoSeed';
 import {
   configureErpRepository,
@@ -493,10 +493,15 @@ describe('isValidCarCodeSp', () => {
   });
 });
 
-describe('formatDateBR e addDaysISO (sem bug UTC)', () => {
-  it('formata YYYY-MM-DD diretamente sem deslocamento de timezone', () => {
+describe('formatDateBR, formatTimestampBR e addDaysISO (sem bug UTC)', () => {
+  it('formata YYYY-MM-DD diretamente sem deslocamento e converte timestamps ISO para o fuso local', () => {
     expect(formatDateBR('2026-01-01')).toBe('01/01/2026');
-    expect(formatDateBR('2026-12-31T00:00:00Z')).toBe('31/12/2026');
+    expect(formatDateBR('2026-12-31')).toBe('31/12/2026');
+    const utcMidnight = '2026-12-31T00:00:00Z';
+    const localDt = new Date(utcMidnight);
+    const expectedLocal = `${String(localDt.getDate()).padStart(2, '0')}/${String(localDt.getMonth() + 1).padStart(2, '0')}/${localDt.getFullYear()}`;
+    expect(formatDateBR(utcMidnight)).toBe(expectedLocal);
+    expect(formatTimestampBR(utcMidnight)).toContain(expectedLocal);
     expect(formatDateBR(null)).toBe('—');
   });
 

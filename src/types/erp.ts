@@ -169,7 +169,7 @@ export interface Safra {
   organizacao_id: string;
   nome: string;
   data_inicio: string; // YYYY-MM-DD
-  data_fim: string; // YYYY-MM-DD
+  data_fim: string | null; // YYYY-MM-DD | null (safra em aberto)
   ativa: boolean;
   created_at: string;
 }
@@ -531,6 +531,7 @@ export interface ApontamentoInsumoInput {
 
 export interface RegistrarApontamentoInput {
   client_uuid?: string;
+  origem_offline?: boolean;
   tipo: TipoAtividade;
   titulo: string;
   data_atividade: string;
@@ -552,6 +553,7 @@ export interface RegistrarApontamentoInput {
 
 export interface PendingOfflineApontamento {
   client_uuid: string;
+  organizacao_id?: string;
   created_at: string;
   payload: RegistrarApontamentoInput;
   tentativas: number;
@@ -584,6 +586,11 @@ export interface RegistrarNotaFiscalInput {
   gerar_conta_pagar: boolean;
   data_vencimento_conta?: string;
   forma_pagamento?: string;
+  centro_custo_tipo?: CentroCustoTipo;
+  talhao_id?: string | null;
+  talhao_safra_id?: string | null;
+  lote_animal_id?: string | null;
+  maquina_id?: string | null;
   itens: NotaFiscalEntradaItemInput[];
 }
 

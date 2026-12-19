@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
-import { useErp, type ToastType } from '../../contexts/ErpContext';
+import { useToastActions, useToastState, type ToastType } from '../../contexts/ToastContext';
 
 const styleMap: Record<ToastType, { box: string; icon: typeof CheckCircle2 }> = {
   success: { box: 'bg-emerald-50 border-emerald-200 text-emerald-900', icon: CheckCircle2 },
@@ -9,7 +9,8 @@ const styleMap: Record<ToastType, { box: string; icon: typeof CheckCircle2 }> = 
 };
 
 export function ToastContainer() {
-  const { toasts, removeToast } = useErp();
+  const toasts = useToastState();
+  const { removeToast } = useToastActions();
 
   if (toasts.length === 0) return null;
 

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   Atividade,
   AtividadeInsumo,
@@ -46,14 +46,22 @@ import {
 } from '../lib/offlineQueue';
 import * as repo from '../services/erpRepository';
 import { useAuth } from './AuthContext';
+import { ToastProvider, useToastActions, type ToastMessage, type ToastType } from './ToastContext';
 
-export type ToastType = 'success' | 'error' | 'warning' | 'info';
+export type { ToastType, ToastMessage };
 
-export interface ToastMessage {
-  id: string;
-  type: ToastType;
-  title: string;
-  description?: string;
+function isNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  if (err instanceof TypeError) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('err_internet_disconnected') ||
+    msg.includes('fetch failed')
+  );
 }
 
 const EMPTY_SNAPSHOT: SnapshotDadosErp = {
@@ -79,6 +87,8 @@ const EMPTY_SNAPSHOT: SnapshotDadosErp = {
   financeiroLancamentos: [],
   updatedAt: '',
 };
+
+const EMPTY_TOASTS: ToastMessage[] = [];
 
 export interface ErpContextValue {
   // Dados
@@ -128,8 +138,9 @@ export interface ErpContextValue {
   refreshData: () => Promise<void>;
   resetDemoData: () => Promise<void>;
   syncOfflineQueue: () => Promise<number>;
+  discardPendingApontamento: (clientUuid: string) => Promise<void>;
 
-  // Toasts
+  // Toasts (isolados em ToastContext para não re-renderizar o app inteiro ao expirar)
   toasts: ToastMessage[];
   addToast: (toast: Omit<ToastMessage, 'id'>) => void;
   removeToast: (id: string) => void;
@@ -186,14 +197,17 @@ export interface ErpContextValue {
     assunto: string;
     html: string;
     texto: string;
+    nota_complementar?: string;
+    replyTo?: string;
   }) => Promise<{ ok: boolean; modo: 'enviado' | 'simulado'; mensagem: string }>;
   consultarCarSp: (codigoCar: string) => Promise<CarSpResult>;
 }
 
 const ErpContext = createContext<ErpContextValue | null>(null);
 
-export function ErpProvider({ children }: { children: React.ReactNode }) {
+function ErpProviderInner({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isDemoMode, organizacaoId } = useAuth();
+  const { addToast, removeToast } = useToastActions();
 
   const [snapshot, setSnapshot] = useState<SnapshotDadosErp>(EMPTY_SNAPSHOT);
   const [loading, setLoading] = useState<boolean>(true);
@@ -205,30 +219,22 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   );
   const [pendingApontamentos, setPendingApontamentos] = useState<PendingOfflineApontamento[]>([]);
   const [syncing, setSyncing] = useState<boolean>(false);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
-
-  const removeToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const addToast = useCallback(
-    (toast: Omit<ToastMessage, 'id'>) => {
-      const id = generateUuid();
-      setToasts((prev) => [...prev.slice(-4), { ...toast, id }]);
-      window.setTimeout(() => removeToast(id), 4500);
-    },
-    [removeToast],
-  );
+  const syncingRef = useRef<boolean>(false);
 
   const loadPending = useCallback(async () => {
-    const items = await listPendingApontamentos();
+    if (!organizacaoId || isDemoMode) {
+      setPendingApontamentos([]);
+      return [];
+    }
+    const items = await listPendingApontamentos(organizacaoId);
     setPendingApontamentos(items);
     return items;
-  }, []);
+  }, [organizacaoId, isDemoMode]);
 
   const refreshData = useCallback(async () => {
     if (!isAuthenticated || !organizacaoId) {
       setSnapshot(EMPTY_SNAPSHOT);
+      setPendingApontamentos([]);
       setLoading(false);
       return;
     }
@@ -237,9 +243,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     try {
       const next = await repo.loadAllErpData();
       setSnapshot(next);
-      await saveReferenceSnapshot(next);
+      await saveReferenceSnapshot(organizacaoId, next);
 
-      // Seleciona safra ativa por padrão apenas se ainda não houver seleção válida
       setSelectedSafraId((prev) => {
         if (prev !== 'all' && next.safras.some((s) => s.id === prev)) return prev;
         const ativa = next.safras.find((s) => s.ativa);
@@ -250,7 +255,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         return next.fazendas.length === 1 ? next.fazendas[0].id : 'all';
       });
     } catch (err) {
-      const cached = await loadReferenceSnapshot();
+      const cached = await loadReferenceSnapshot(organizacaoId);
       if (cached) {
         setSnapshot(cached);
         setError('Sem conexão com o servidor. Exibindo últimos dados salvos localmente.');
@@ -264,32 +269,42 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   }, [isAuthenticated, organizacaoId, loadPending]);
 
   useEffect(() => {
-    refreshData();
+    void refreshData();
   }, [refreshData]);
 
   const syncOfflineQueue = useCallback(async (): Promise<number> => {
-    if (!isAuthenticated) return 0;
-    const queue = await listPendingApontamentos();
+    if (!isAuthenticated || !organizacaoId || isDemoMode) return 0;
+    if (syncingRef.current) return 0;
+
+    const queue = await listPendingApontamentos(organizacaoId);
     if (queue.length === 0) return 0;
 
+    syncingRef.current = true;
     setSyncing(true);
     let syncedCount = 0;
 
-    for (const item of queue) {
-      try {
-        await repo.registrarApontamento(item.payload);
-        await removePendingApontamento(item.client_uuid);
-        syncedCount += 1;
-      } catch (err) {
-        await updatePendingError(
-          item.client_uuid,
-          err instanceof Error ? err.message : 'Falha na sincronização',
-        );
+    try {
+      for (const item of queue) {
+        try {
+          await repo.registrarApontamento({
+            ...item.payload,
+            origem_offline: true,
+          });
+          await removePendingApontamento(item.client_uuid);
+          syncedCount += 1;
+        } catch (err) {
+          await updatePendingError(
+            item.client_uuid,
+            err instanceof Error ? err.message : 'Falha na sincronização',
+          );
+        }
       }
+    } finally {
+      syncingRef.current = false;
+      setSyncing(false);
     }
 
     await loadPending();
-    setSyncing(false);
 
     if (syncedCount > 0) {
       await refreshData();
@@ -300,7 +315,20 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       });
     }
     return syncedCount;
-  }, [isAuthenticated, loadPending, refreshData, addToast]);
+  }, [isAuthenticated, organizacaoId, isDemoMode, loadPending, refreshData, addToast]);
+
+  const discardPendingApontamento = useCallback(
+    async (clientUuid: string) => {
+      await removePendingApontamento(clientUuid);
+      await loadPending();
+      addToast({
+        type: 'info',
+        title: 'Pendência descartada',
+        description: 'O apontamento foi removido da fila offline local.',
+      });
+    },
+    [loadPending, addToast],
+  );
 
   useEffect(() => {
     const handleOnline = () => {
@@ -374,13 +402,30 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   }, [snapshot, selectedFazendaId]);
 
   const eventosCalendario = useMemo<EventoCalendario[]>(() => {
+    const lancamentosFiltrados =
+      selectedFazendaId === 'all'
+        ? snapshot.financeiroLancamentos
+        : snapshot.financeiroLancamentos.filter(
+            (f) => !f.fazenda_id || f.fazenda_id === selectedFazendaId,
+          );
+    const atividadesFiltradas =
+      selectedFazendaId === 'all'
+        ? snapshot.atividades
+        : snapshot.atividades.filter((a) => a.fazenda_id === selectedFazendaId);
+
     return buildEventosCalendario(
-      snapshot.financeiroLancamentos,
-      snapshot.atividades,
+      lancamentosFiltrados,
+      atividadesFiltradas,
       snapshot.talhoes,
       snapshot.lotesAnimais,
     );
-  }, [snapshot.financeiroLancamentos, snapshot.atividades, snapshot.talhoes, snapshot.lotesAnimais]);
+  }, [
+    snapshot.financeiroLancamentos,
+    snapshot.atividades,
+    snapshot.talhoes,
+    snapshot.lotesAnimais,
+    selectedFazendaId,
+  ]);
 
   const insumosCriticos = useMemo<Insumo[]>(() => {
     return snapshot.insumos.filter((i) => i.ativo && i.estoque_atual <= i.estoque_minimo);
@@ -415,8 +460,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       };
 
       // Offline real (exceto demo local que grava no localStorage)
-      if (!isOnline && !isDemoMode) {
-        await enqueueApontamento(payload);
+      if (!isOnline && !isDemoMode && organizacaoId) {
+        await enqueueApontamento({ ...payload, origem_offline: true }, organizacaoId);
         await loadPending();
         addToast({
           type: 'warning',
@@ -431,104 +476,139 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         await refreshData();
         return { synced: true, offlineQueued: false, deduplicated: res.deduplicated };
       } catch (err) {
-        if (!isDemoMode) {
-          await enqueueApontamento(payload);
+        // AUD-14: só enfileira em falha real de rede/offline; erros de permissão/RLS/FK sobem ao usuário
+        if (!isDemoMode && organizacaoId && isNetworkError(err)) {
+          await enqueueApontamento({ ...payload, origem_offline: true }, organizacaoId);
           await loadPending();
           addToast({
             type: 'warning',
             title: 'Sem conexão — salvo localmente',
-            description: err instanceof Error ? err.message : 'Na fila de sincronização.',
+            description: 'Apontamento adicionado à fila de sincronização.',
           });
           return { synced: false, offlineQueued: true };
         }
         throw err;
       }
     },
-    [isOnline, isDemoMode, loadPending, refreshData, addToast],
+    [isOnline, isDemoMode, organizacaoId, loadPending, refreshData, addToast],
   );
 
-  const value: ErpContextValue = {
-    snapshot,
-    organizacao: snapshot.organizacao,
-    membros: snapshot.membros,
-    fazendas: snapshot.fazendas,
-    talhoes: snapshot.talhoes,
-    safras: snapshot.safras,
-    culturas: snapshot.culturas,
-    talhaoSafras: snapshot.talhaoSafras,
-    lotesAnimais: snapshot.lotesAnimais,
-    fornecedores: snapshot.fornecedores,
-    clientes: snapshot.clientes,
-    maquinas: snapshot.maquinas,
-    insumos: snapshot.insumos,
-    cotacoes: snapshot.cotacoes,
-    cotacaoItens: snapshot.cotacaoItens,
-    notasFiscaisEntrada: snapshot.notasFiscaisEntrada,
-    notasFiscaisEntradaItens: snapshot.notasFiscaisEntradaItens,
-    atividades: snapshot.atividades,
-    atividadeInsumos: snapshot.atividadeInsumos,
-    movimentacoesEstoque: snapshot.movimentacoesEstoque,
-    financeiroLancamentos: snapshot.financeiroLancamentos,
+  const value = useMemo<ErpContextValue>(
+    () => ({
+      snapshot,
+      organizacao: snapshot.organizacao,
+      membros: snapshot.membros,
+      fazendas: snapshot.fazendas,
+      talhoes: snapshot.talhoes,
+      safras: snapshot.safras,
+      culturas: snapshot.culturas,
+      talhaoSafras: snapshot.talhaoSafras,
+      lotesAnimais: snapshot.lotesAnimais,
+      fornecedores: snapshot.fornecedores,
+      clientes: snapshot.clientes,
+      maquinas: snapshot.maquinas,
+      insumos: snapshot.insumos,
+      cotacoes: snapshot.cotacoes,
+      cotacaoItens: snapshot.cotacaoItens,
+      notasFiscaisEntrada: snapshot.notasFiscaisEntrada,
+      notasFiscaisEntradaItens: snapshot.notasFiscaisEntradaItens,
+      atividades: snapshot.atividades,
+      atividadeInsumos: snapshot.atividadeInsumos,
+      movimentacoesEstoque: snapshot.movimentacoesEstoque,
+      financeiroLancamentos: snapshot.financeiroLancamentos,
 
-    custosTalhaoSafra,
-    custosLoteAnimal,
-    eventosCalendario,
-    insumosCriticos,
+      custosTalhaoSafra,
+      custosLoteAnimal,
+      eventosCalendario,
+      insumosCriticos,
 
-    selectedFazendaId,
-    setSelectedFazendaId,
-    selectedSafraId,
-    setSelectedSafraId,
+      selectedFazendaId,
+      setSelectedFazendaId,
+      selectedSafraId,
+      setSelectedSafraId,
 
-    isDemoMode,
-    isOnline,
-    loading,
-    error,
-    pendingApontamentos,
-    syncing,
+      isDemoMode,
+      isOnline,
+      loading,
+      error,
+      pendingApontamentos,
+      syncing,
 
-    refreshData,
-    resetDemoData,
-    syncOfflineQueue,
+      refreshData,
+      resetDemoData,
+      syncOfflineQueue,
+      discardPendingApontamento,
 
-    toasts,
-    addToast,
-    removeToast,
+      toasts: EMPTY_TOASTS,
+      addToast,
+      removeToast,
 
-    saveFazenda: (d) => withRefresh(() => repo.saveFazenda(d)),
-    deleteFazenda: (id) => withRefresh(() => repo.deleteFazenda(id)),
-    saveTalhao: (d) => withRefresh(() => repo.saveTalhao(d)),
-    deleteTalhao: (id) => withRefresh(() => repo.deleteTalhao(id)),
-    saveSafra: (d) => withRefresh(() => repo.saveSafra(d)),
-    deleteSafra: (id) => withRefresh(() => repo.deleteSafra(id)),
-    saveCultura: (d) => withRefresh(() => repo.saveCultura(d)),
-    deleteCultura: (id) => withRefresh(() => repo.deleteCultura(id)),
-    saveTalhaoSafra: (d) => withRefresh(() => repo.saveTalhaoSafra(d)),
-    deleteTalhaoSafra: (id) => withRefresh(() => repo.deleteTalhaoSafra(id)),
-    saveLoteAnimal: (d) => withRefresh(() => repo.saveLoteAnimal(d)),
-    deleteLoteAnimal: (id) => withRefresh(() => repo.deleteLoteAnimal(id)),
-    saveFornecedor: (d) => withRefresh(() => repo.saveFornecedor(d)),
-    deleteFornecedor: (id) => withRefresh(() => repo.deleteFornecedor(id)),
-    saveCliente: (d) => withRefresh(() => repo.saveCliente(d)),
-    deleteCliente: (id) => withRefresh(() => repo.deleteCliente(id)),
-    saveMaquina: (d) => withRefresh(() => repo.saveMaquina(d)),
-    deleteMaquina: (id) => withRefresh(() => repo.deleteMaquina(id)),
-    saveInsumo: (d) => withRefresh(() => repo.saveInsumo(d)),
-    deleteInsumo: (id) => withRefresh(() => repo.deleteInsumo(id)),
-    saveCotacaoComItens: (c, it) => withRefresh(() => repo.saveCotacaoComItens(c, it)),
-    deleteCotacao: (id) => withRefresh(() => repo.deleteCotacao(id)),
-    registrarNotaFiscalEntrada: (inp) => withRefresh(() => repo.registrarNotaFiscalEntrada(inp)),
-    registrarApontamento,
-    ajustarEstoque: (params) => withRefresh(() => repo.ajustarEstoque(params)),
-    saveFinanceiroLancamento: (d) => withRefresh(() => repo.saveFinanceiroLancamento(d)),
-    deleteFinanceiroLancamento: (id) => withRefresh(() => repo.deleteFinanceiroLancamento(id)),
-    atualizarStatusFinanceiro: (id, st, dt) =>
-      withRefresh(() => repo.atualizarStatusFinanceiro(id, st, dt)),
-    enviarEmailCotacao: (params) => withRefresh(() => repo.enviarEmailCotacao(params)),
-    consultarCarSp: (codigo) => repo.consultarCarSp(codigo),
-  };
+      saveFazenda: (d) => withRefresh(() => repo.saveFazenda(d)),
+      deleteFazenda: (id) => withRefresh(() => repo.deleteFazenda(id)),
+      saveTalhao: (d) => withRefresh(() => repo.saveTalhao(d)),
+      deleteTalhao: (id) => withRefresh(() => repo.deleteTalhao(id)),
+      saveSafra: (d) => withRefresh(() => repo.saveSafra(d)),
+      deleteSafra: (id) => withRefresh(() => repo.deleteSafra(id)),
+      saveCultura: (d) => withRefresh(() => repo.saveCultura(d)),
+      deleteCultura: (id) => withRefresh(() => repo.deleteCultura(id)),
+      saveTalhaoSafra: (d) => withRefresh(() => repo.saveTalhaoSafra(d)),
+      deleteTalhaoSafra: (id) => withRefresh(() => repo.deleteTalhaoSafra(id)),
+      saveLoteAnimal: (d) => withRefresh(() => repo.saveLoteAnimal(d)),
+      deleteLoteAnimal: (id) => withRefresh(() => repo.deleteLoteAnimal(id)),
+      saveFornecedor: (d) => withRefresh(() => repo.saveFornecedor(d)),
+      deleteFornecedor: (id) => withRefresh(() => repo.deleteFornecedor(id)),
+      saveCliente: (d) => withRefresh(() => repo.saveCliente(d)),
+      deleteCliente: (id) => withRefresh(() => repo.deleteCliente(id)),
+      saveMaquina: (d) => withRefresh(() => repo.saveMaquina(d)),
+      deleteMaquina: (id) => withRefresh(() => repo.deleteMaquina(id)),
+      saveInsumo: (d) => withRefresh(() => repo.saveInsumo(d)),
+      deleteInsumo: (id) => withRefresh(() => repo.deleteInsumo(id)),
+      saveCotacaoComItens: (c, it) => withRefresh(() => repo.saveCotacaoComItens(c, it)),
+      deleteCotacao: (id) => withRefresh(() => repo.deleteCotacao(id)),
+      registrarNotaFiscalEntrada: (inp) => withRefresh(() => repo.registrarNotaFiscalEntrada(inp)),
+      registrarApontamento,
+      ajustarEstoque: (params) => withRefresh(() => repo.ajustarEstoque(params)),
+      saveFinanceiroLancamento: (d) => withRefresh(() => repo.saveFinanceiroLancamento(d)),
+      deleteFinanceiroLancamento: (id) => withRefresh(() => repo.deleteFinanceiroLancamento(id)),
+      atualizarStatusFinanceiro: (id, st, dt) =>
+        withRefresh(() => repo.atualizarStatusFinanceiro(id, st, dt)),
+      enviarEmailCotacao: (params) => withRefresh(() => repo.enviarEmailCotacao(params)),
+      consultarCarSp: (codigo) => repo.consultarCarSp(codigo),
+    }),
+    [
+      snapshot,
+      custosTalhaoSafra,
+      custosLoteAnimal,
+      eventosCalendario,
+      insumosCriticos,
+      selectedFazendaId,
+      selectedSafraId,
+      isDemoMode,
+      isOnline,
+      loading,
+      error,
+      pendingApontamentos,
+      syncing,
+      refreshData,
+      resetDemoData,
+      syncOfflineQueue,
+      discardPendingApontamento,
+      addToast,
+      removeToast,
+      withRefresh,
+      registrarApontamento,
+    ],
+  );
 
   return <ErpContext.Provider value={value}>{children}</ErpContext.Provider>;
+}
+
+export function ErpProvider({ children }: { children: React.ReactNode }) {
+  return (
+    <ToastProvider>
+      <ErpProviderInner>{children}</ErpProviderInner>
+    </ToastProvider>
+  );
 }
 
 export function useErp(): ErpContextValue {

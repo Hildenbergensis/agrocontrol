@@ -46,6 +46,7 @@ export function MapaCarPage() {
     custosTalhaoSafra,
     custosLoteAnimal,
     selectedFazendaId,
+    setSelectedFazendaId,
     selectedSafraId,
     saveFazenda,
     saveTalhao,
@@ -53,7 +54,7 @@ export function MapaCarPage() {
     addToast,
   } = useErp();
 
-  // Propriedade ativa (respeita filtro global, mas sempre mantém uma válida para ações de CAR/importação)
+  // Propriedade ativa sincronizada com o seletor global de fazenda
   const [localFazendaId, setLocalFazendaId] = useState<string>('');
   const activeFazendaId = useMemo(() => {
     if (selectedFazendaId !== 'all' && fazendas.some((f) => f.id === selectedFazendaId)) {
@@ -64,6 +65,21 @@ export function MapaCarPage() {
     }
     return fazendas[0]?.id ?? '';
   }, [selectedFazendaId, localFazendaId, fazendas]);
+
+  const handleSelectActiveFazenda = useCallback(
+    (id: string) => {
+      setLocalFazendaId(id);
+      if (selectedFazendaId !== 'all') {
+        setSelectedFazendaId(id);
+      }
+      const f = fazendas.find((item) => item.id === id);
+      if (f?.poligono_geojson) {
+        setFocusGeometry(f.poligono_geojson);
+        setFocusSignal((s) => s + 1);
+      }
+    },
+    [selectedFazendaId, setSelectedFazendaId, fazendas],
+  );
 
   const activeFazenda = useMemo(
     () => fazendas.find((f) => f.id === activeFazendaId),
@@ -440,7 +456,10 @@ export function MapaCarPage() {
       if (!target) return;
       setSavingImport(true);
       try {
-        const geom = importedGeo.features[0]?.geometry ?? importedGeo.combinedPolygon;
+        const geom = importedGeo.combinedPolygon ?? importedGeo.features[0]?.geometry;
+        if (!geom) {
+          throw new Error('Nenhuma geometria válida encontrada no arquivo importado.');
+        }
         const areaHa = calculateGeoJsonPolygonAreaHa(geom);
         const saved = await saveTalhao({
           ...target,
@@ -533,14 +552,7 @@ export function MapaCarPage() {
             <MapaControlsPanel
               fazendas={fazendas}
               activeFazendaId={activeFazendaId}
-              onSelectFazenda={(id) => {
-                setLocalFazendaId(id);
-                const f = fazendas.find((item) => item.id === id);
-                if (f?.poligono_geojson) {
-                  setFocusGeometry(f.poligono_geojson);
-                  setFocusSignal((s) => s + 1);
-                }
-              }}
+              onSelectFazenda={handleSelectActiveFazenda}
               talhoes={panelTalhoes}
               selectedTalhaoId={selectedTalhaoId}
               onSelectTalhao={handleSelectTalhao}
@@ -593,14 +605,7 @@ export function MapaCarPage() {
               <MapaControlsPanel
                 fazendas={fazendas}
                 activeFazendaId={activeFazendaId}
-                onSelectFazenda={(id) => {
-                  setLocalFazendaId(id);
-                  const f = fazendas.find((item) => item.id === id);
-                  if (f?.poligono_geojson) {
-                    setFocusGeometry(f.poligono_geojson);
-                    setFocusSignal((s) => s + 1);
-                  }
-                }}
+                onSelectFazenda={handleSelectActiveFazenda}
                 talhoes={panelTalhoes}
                 selectedTalhaoId={selectedTalhaoId}
                 onSelectTalhao={handleSelectTalhao}
