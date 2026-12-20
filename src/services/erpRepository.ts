@@ -2,11 +2,13 @@ import type {
   Atividade,
   AtividadeInsumo,
   CarSpResult,
+  CategoriaPersonalizada,
   Cliente,
   Cotacao,
   CotacaoItem,
   Cultura,
   Fazenda,
+  FazendaCar,
   FinanceiroLancamento,
   Fornecedor,
   Insumo,
@@ -70,8 +72,15 @@ function readDemoStore(): SnapshotDadosErp {
       if (raw) {
         const parsed = JSON.parse(raw) as SnapshotDadosErp;
         if (parsed && Array.isArray(parsed.fazendas)) {
-          memoryDemoStore = parsed;
-          return parsed;
+          const normalized = {
+            ...parsed,
+            fazendaCars: Array.isArray(parsed.fazendaCars) ? parsed.fazendaCars : [],
+            categoriasPersonalizadas: Array.isArray(parsed.categoriasPersonalizadas)
+              ? parsed.categoriasPersonalizadas
+              : [],
+          };
+          memoryDemoStore = normalized;
+          return normalized;
         }
       }
     } catch {
@@ -113,6 +122,8 @@ function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
 
 type EntityKey =
   | 'fazendas'
+  | 'fazendaCars'
+  | 'categoriasPersonalizadas'
   | 'talhoes'
   | 'safras'
   | 'culturas'
@@ -128,6 +139,8 @@ type EntityKey =
 
 const TABLE_MAP: Record<EntityKey, string> = {
   fazendas: 'fazendas',
+  fazendaCars: 'fazenda_cars',
+  categoriasPersonalizadas: 'categorias_personalizadas',
   talhoes: 'talhoes',
   safras: 'safras',
   culturas: 'culturas',
@@ -147,6 +160,8 @@ function makeEmptySnapshot(): SnapshotDadosErp {
     organizacao: null,
     membros: [],
     fazendas: [],
+    fazendaCars: [],
+    categoriasPersonalizadas: [],
     talhoes: [],
     safras: [],
     culturas: [],
@@ -327,6 +342,8 @@ export async function loadAllErpData(): Promise<SnapshotDadosErp> {
     orgRes,
     membrosRes,
     fazendasRes,
+    fazendaCarsRes,
+    categoriasPersRes,
     talhoesRes,
     safrasRes,
     culturasRes,
@@ -348,6 +365,8 @@ export async function loadAllErpData(): Promise<SnapshotDadosErp> {
     sb.from('organizacoes').select('*').eq('id', orgId).single(),
     sb.from('membros_organizacao').select('*').eq('organizacao_id', orgId),
     sb.from('fazendas').select('*').eq('organizacao_id', orgId).order('nome'),
+    sb.from('fazenda_cars').select('*').eq('organizacao_id', orgId).order('created_at', { ascending: true }),
+    sb.from('categorias_personalizadas').select('*').eq('organizacao_id', orgId).order('nome'),
     sb.from('talhoes').select('*').eq('organizacao_id', orgId).order('nome'),
     sb.from('safras').select('*').eq('organizacao_id', orgId).order('data_inicio', { ascending: false }),
     sb.from('culturas').select('*').eq('organizacao_id', orgId).order('nome'),
@@ -371,6 +390,8 @@ export async function loadAllErpData(): Promise<SnapshotDadosErp> {
     orgRes.error,
     membrosRes.error,
     fazendasRes.error,
+    fazendaCarsRes.error,
+    categoriasPersRes.error,
     talhoesRes.error,
     safrasRes.error,
     culturasRes.error,
@@ -402,6 +423,8 @@ export async function loadAllErpData(): Promise<SnapshotDadosErp> {
     organizacao: (orgRes.data as Organizacao) ?? null,
     membros: membrosRes.data ?? [],
     fazendas: fazendasRes.data ?? [],
+    fazendaCars: (fazendaCarsRes.data as FazendaCar[]) ?? [],
+    categoriasPersonalizadas: (categoriasPersRes.data as CategoriaPersonalizada[]) ?? [],
     talhoes: talhoesRes.data ?? [],
     safras: safrasRes.data ?? [],
     culturas: culturasRes.data ?? [],
@@ -501,6 +524,15 @@ async function deleteGenericEntity(key: EntityKey, id: string): Promise<void> {
 // CRUDs tipados
 export const saveFazenda = (data: Partial<Fazenda>) => saveGenericEntity<Fazenda>('fazendas', data);
 export const deleteFazenda = (id: string) => deleteGenericEntity('fazendas', id);
+
+export const saveFazendaCar = (data: Partial<FazendaCar>) =>
+  saveGenericEntity<FazendaCar>('fazendaCars', data);
+export const deleteFazendaCar = (id: string) => deleteGenericEntity('fazendaCars', id);
+
+export const saveCategoriaPersonalizada = (data: Partial<CategoriaPersonalizada>) =>
+  saveGenericEntity<CategoriaPersonalizada>('categoriasPersonalizadas', data);
+export const deleteCategoriaPersonalizada = (id: string) =>
+  deleteGenericEntity('categoriasPersonalizadas', id);
 
 export const saveTalhao = (data: Partial<Talhao>) => saveGenericEntity<Talhao>('talhoes', data);
 export const deleteTalhao = (id: string) => deleteGenericEntity('talhoes', id);
@@ -1352,6 +1384,64 @@ export async function enviarEmailCotacao(params: {
   };
 }
 
+async function consultarCarSpViaLocalProxy(codigoCar: string): Promise<CarSpResult> {
+  const params = new URLSearchParams({
+    service: 'WFS',
+    version: '1.0.0',
+    request: 'GetFeature',
+    typeName: 'sicar:sicar_imoveis_sp',
+    outputFormat: 'application/json',
+    srsName: 'EPSG:4326',
+    maxFeatures: '1',
+    cql_filter: `cod_imovel='${codigoCar}'`,
+  });
+
+  const res = await fetch(`/api/sicar-wfs?${params.toString()}`, {
+    headers: { Accept: 'application/json' },
+  });
+
+  if (!res.ok) {
+    throw new Error(`SICAR-SP retornou HTTP ${res.status}.`);
+  }
+
+  const data = (await res.json()) as {
+    features?: Array<{
+      geometry?: CarSpResult['poligono_geojson'];
+      properties?: Record<string, unknown>;
+    }>;
+  };
+
+  const feature = Array.isArray(data?.features) ? data.features[0] : undefined;
+  if (!feature || !feature.geometry) {
+    throw new Error(
+      'Imóvel não encontrado na camada pública do SICAR-SP para o código informado.',
+    );
+  }
+
+  const props = feature.properties ?? {};
+  const areaRaw = Number(props.num_area ?? props.area_ha ?? props.area);
+  const municipio = String(
+    props.nom_municipio ?? props.municipio ?? props.nm_municip ?? '',
+  ).trim();
+  const uf = String(props.cod_estado ?? props.uf ?? 'SP')
+    .trim()
+    .slice(0, 2)
+    .toUpperCase();
+  const situacao = String(
+    props.ind_status ?? props.des_condic ?? props.situacao ?? '',
+  ).trim();
+
+  return {
+    codigo_car: codigoCar,
+    municipio: municipio || undefined,
+    uf: uf || 'SP',
+    area_ha: Number.isFinite(areaRaw) && areaRaw > 0 ? Number(areaRaw.toFixed(4)) : undefined,
+    situacao: situacao || undefined,
+    fonte: 'SICAR Nacional WFS (proxy local)',
+    poligono_geojson: feature.geometry,
+  };
+}
+
 export async function consultarCarSp(codigoCar: string): Promise<CarSpResult> {
   const cleaned = codigoCar.trim().toUpperCase();
   if (!isValidCarCodeSp(cleaned)) {
@@ -1392,6 +1482,13 @@ export async function consultarCarSp(codigoCar: string): Promise<CarSpResult> {
   });
 
   if (error) {
+    if (import.meta.env.DEV) {
+      try {
+        return await consultarCarSpViaLocalProxy(normalized);
+      } catch {
+        // Fallback falhou — retorna o erro original da Edge Function
+      }
+    }
     throw new Error(
       await extractEdgeFunctionError(error, 'Não foi possível consultar o CAR SP.'),
     );

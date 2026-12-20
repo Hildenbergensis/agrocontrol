@@ -6,12 +6,13 @@ import {
   Layers,
   MapPin,
   PencilRuler,
+  Plus,
   Satellite,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import type { CarSpResult, Fazenda, Talhao } from '../../types/erp';
+import type { CarSpResult, Fazenda, FazendaCar, Talhao } from '../../types/erp';
 import { isValidCarCodeSp } from '../../lib/calculations';
 import { formatNumber } from '../../lib/format';
 import { Badge, Button, Input, Select } from '../ui';
@@ -22,11 +23,13 @@ type PanelTab = 'camadas' | 'car' | 'importar';
 
 export interface MapaControlsPanelProps {
   fazendas: Fazenda[];
+  fazendaCars: FazendaCar[];
   activeFazendaId: string;
   onSelectFazenda: (id: string) => void;
   talhoes: Talhao[];
   selectedTalhaoId: string | null;
   onSelectTalhao: (talhao: Talhao) => void;
+  onCreateTalhao: () => void;
   onStartDraw: (talhao: Talhao) => void;
   isDrawing: boolean;
   baseMap: BaseMapType;
@@ -37,12 +40,17 @@ export interface MapaControlsPanelProps {
   onToggleWms: (key: keyof WmsLayerFlags, val: boolean) => void;
   carQuery: string;
   onChangeCarQuery: (val: string) => void;
+  carApelido: string;
+  onChangeCarApelido: (val: string) => void;
   carLoading: boolean;
   carError: string | null;
   carResult: CarSpResult | null;
   onSearchCar: () => void;
   onSaveCarToFazenda: () => void;
   onClearCarResult: () => void;
+  onFocusFazendaCar: (car: FazendaCar) => void;
+  onDeleteFazendaCar: (car: FazendaCar) => void;
+  deletingCarId: string | null;
   savingCar: boolean;
   importedGeo: ParseGeoResult | null;
   importError: string | null;
@@ -57,11 +65,13 @@ export interface MapaControlsPanelProps {
 
 export function MapaControlsPanel({
   fazendas,
+  fazendaCars,
   activeFazendaId,
   onSelectFazenda,
   talhoes,
   selectedTalhaoId,
   onSelectTalhao,
+  onCreateTalhao,
   onStartDraw,
   isDrawing,
   baseMap,
@@ -72,12 +82,17 @@ export function MapaControlsPanel({
   onToggleWms,
   carQuery,
   onChangeCarQuery,
+  carApelido,
+  onChangeCarApelido,
   carLoading,
   carError,
   carResult,
   onSearchCar,
   onSaveCarToFazenda,
   onClearCarResult,
+  onFocusFazendaCar,
+  onDeleteFazendaCar,
+  deletingCarId,
   savingCar,
   importedGeo,
   importError,
@@ -257,14 +272,35 @@ export function MapaControlsPanel({
 
             {/* Lista de Talhões */}
             <section className="space-y-2 border-t border-slate-100 pt-3">
-              <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Talhões ({talhoes.length})
-              </h4>
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Talhões ({talhoes.length})
+                </h4>
+                <button
+                  type="button"
+                  onClick={onCreateTalhao}
+                  disabled={!activeFazendaId || isDrawing}
+                  className="inline-flex items-center gap-1 rounded-lg bg-agro-50 border border-agro-200 px-2 py-1 text-[11px] font-semibold text-agro-800 hover:bg-agro-100 disabled:opacity-40 transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  Novo talhão
+                </button>
+              </div>
 
               {talhoes.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-slate-200 p-3 text-xs text-slate-500 text-center">
-                  Nenhum talhão cadastrado para esta propriedade.
-                </p>
+                <div className="rounded-lg border border-dashed border-slate-200 p-3 text-xs text-slate-500 text-center space-y-2">
+                  <p>Nenhum talhão cadastrado para esta propriedade.</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    icon={<Plus className="h-3.5 w-3.5" />}
+                    onClick={onCreateTalhao}
+                    disabled={!activeFazendaId || isDrawing}
+                  >
+                    Criar primeiro talhão
+                  </Button>
+                </div>
               ) : (
                 <ul className="space-y-1.5">
                   {talhoes.map((t) => {
@@ -325,17 +361,98 @@ export function MapaControlsPanel({
               </p>
             </div>
 
-            {activeFazenda?.codigo_car && (
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px]">
-                <span className="text-slate-500 block">CAR salvo na propriedade:</span>
-                <button
-                  type="button"
-                  onClick={() => onChangeCarQuery(activeFazenda.codigo_car ?? '')}
-                  className="mt-0.5 font-mono font-semibold text-agro-700 hover:underline break-all text-left"
-                >
-                  {activeFazenda.codigo_car}
-                </button>
+            {fazendaCars.length > 0 ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-slate-600">
+                    CARs vinculados ({fazendaCars.length})
+                  </span>
+                  {fazendaCars.reduce((acc, c) => acc + Number(c.area_ha || 0), 0) > 0 && (
+                    <span className="text-slate-500">
+                      Total:{' '}
+                      <strong className="text-slate-700">
+                        {formatNumber(
+                          fazendaCars.reduce((acc, c) => acc + Number(c.area_ha || 0), 0),
+                          2,
+                        )}{' '}
+                        ha
+                      </strong>
+                    </span>
+                  )}
+                </div>
+                <ul className="space-y-1.5">
+                  {fazendaCars.map((car) => (
+                    <li
+                      key={car.id}
+                      className="rounded-xl bg-slate-50 border border-slate-200 p-2 text-[11px] flex items-start justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onFocusFazendaCar(car)}
+                        className="min-w-0 flex-1 text-left"
+                        title={
+                          car.poligono_geojson
+                            ? 'Clique para focar este CAR no mapa'
+                            : 'Clique para preencher e buscar o perímetro'
+                        }
+                      >
+                        {car.apelido && (
+                          <span className="block font-semibold text-slate-800 truncate">
+                            {car.apelido}
+                          </span>
+                        )}
+                        <span className="block font-mono font-semibold text-agro-700 hover:underline break-all">
+                          {car.codigo_car}
+                        </span>
+                        <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
+                          {car.area_ha > 0 && <span>{formatNumber(car.area_ha, 2)} ha</span>}
+                          {car.poligono_geojson ? (
+                            <span className="text-emerald-700">• polígono salvo</span>
+                          ) : (
+                            <span className="text-amber-700">• sem polígono</span>
+                          )}
+                        </span>
+                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onFocusFazendaCar(car)}
+                          title={
+                            car.poligono_geojson ? 'Focar no mapa' : 'Carregar código na busca'
+                          }
+                          aria-label={`Focar CAR ${car.codigo_car}`}
+                          className="rounded-lg p-1 text-slate-500 hover:bg-agro-100 hover:text-agro-800"
+                        >
+                          <MapPin className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingCarId === car.id}
+                          onClick={() => onDeleteFazendaCar(car)}
+                          title="Remover CAR da propriedade"
+                          aria-label={`Remover CAR ${car.codigo_car}`}
+                          className="rounded-lg p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               </div>
+            ) : (
+              activeFazenda?.codigo_car && (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px]">
+                  <span className="text-slate-500 block">CAR salvo na propriedade:</span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeCarQuery(activeFazenda.codigo_car ?? '')}
+                    className="mt-0.5 font-mono font-semibold text-agro-700 hover:underline break-all text-left"
+                  >
+                    {activeFazenda.codigo_car}
+                  </button>
+                </div>
+              )
             )}
 
             <form
@@ -430,6 +547,13 @@ export function MapaControlsPanel({
                   </p>
                 )}
 
+                <Input
+                  label="Identificação / Divisão (opcional)"
+                  placeholder="Ex.: Divisão Norte, Gleba 2, Matrícula 123"
+                  value={carApelido}
+                  onChange={(e) => onChangeCarApelido(e.target.value)}
+                />
+
                 <Button
                   variant="primary"
                   size="sm"
@@ -439,7 +563,11 @@ export function MapaControlsPanel({
                   onClick={onSaveCarToFazenda}
                   icon={<MapPin className="h-3.5 w-3.5" />}
                 >
-                  Salvar CAR na Fazenda
+                  {fazendaCars.some(
+                    (c) => c.codigo_car.toUpperCase() === carResult.codigo_car.toUpperCase(),
+                  )
+                    ? 'Atualizar CAR na Propriedade'
+                    : 'Adicionar CAR à Propriedade'}
                 </Button>
               </div>
             )}

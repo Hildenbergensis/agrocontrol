@@ -95,6 +95,15 @@ export default defineConfig({
       },
     }),
   ],
+  server: {
+    proxy: {
+      '/api/sicar-wfs': {
+        target: 'https://geoserver.car.gov.br',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/sicar-wfs/, '/geoserver/sicar/wfs'),
+      },
+    },
+  },
   build: {
     target: 'es2020',
     sourcemap: false,

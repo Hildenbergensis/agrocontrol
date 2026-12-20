@@ -6,6 +6,7 @@ import {
   Layers,
   MapPin,
   Pencil,
+  Plus,
   Trash2,
 } from 'lucide-react';
 import { useErp } from '../../contexts/ErpContext';
@@ -33,10 +34,17 @@ import {
   ToggleField,
 } from './shared';
 
+interface FazendaCarDraft {
+  id?: string;
+  codigo_car: string;
+  apelido: string;
+}
+
 interface FazendaFormState {
   id?: string;
   nome: string;
-  codigo_car: string;
+  cpf_cnpj: string;
+  cars: FazendaCarDraft[];
   municipio: string;
   uf: string;
   area_total_ha: string;
@@ -59,7 +67,8 @@ interface TalhaoFormState {
 
 const EMPTY_FAZENDA: FazendaFormState = {
   nome: '',
-  codigo_car: '',
+  cpf_cnpj: '',
+  cars: [{ codigo_car: '', apelido: '' }],
   municipio: '',
   uf: 'SP',
   area_total_ha: '0',
@@ -80,8 +89,18 @@ const EMPTY_TALHAO: TalhaoFormState = {
 };
 
 export function FazendasTalhoesTab() {
-  const { fazendas, talhoes, saveFazenda, deleteFazenda, saveTalhao, deleteTalhao, addToast } =
-    useErp();
+  const {
+    fazendas,
+    fazendaCars,
+    talhoes,
+    saveFazenda,
+    deleteFazenda,
+    saveFazendaCar,
+    deleteFazendaCar,
+    saveTalhao,
+    deleteTalhao,
+    addToast,
+  } = useErp();
 
   const [view, setView] = useState<'all' | 'fazendas' | 'talhoes'>('all');
   const [searchFazenda, setSearchFazenda] = useState('');
@@ -116,13 +135,31 @@ export function FazendasTalhoesTab() {
     return counts;
   }, [talhoes]);
 
+  const carsByFazenda = useMemo(() => {
+    const map = new Map<string, typeof fazendaCars>();
+    fazendaCars.forEach((c) => {
+      const list = map.get(c.fazenda_id) ?? [];
+      list.push(c);
+      map.set(c.fazenda_id, list);
+    });
+    return map;
+  }, [fazendaCars]);
+
   const filteredFazendas = useMemo(() => {
     const q = normalizeText(searchFazenda);
     if (!q) return fazendas;
-    return fazendas.filter((f) =>
-      [f.nome, f.codigo_car, f.municipio, f.uf].some((val) => normalizeText(val).includes(q)),
-    );
-  }, [fazendas, searchFazenda]);
+    return fazendas.filter((f) => {
+      const cars = carsByFazenda.get(f.id) ?? [];
+      return [
+        f.nome,
+        f.cpf_cnpj,
+        f.codigo_car,
+        f.municipio,
+        f.uf,
+        ...cars.flatMap((c) => [c.codigo_car, c.apelido]),
+      ].some((val) => normalizeText(val).includes(q));
+    });
+  }, [fazendas, carsByFazenda, searchFazenda]);
 
   const filteredTalhoes = useMemo(() => {
     const q = normalizeText(searchTalhao);
@@ -137,22 +174,34 @@ export function FazendasTalhoesTab() {
     });
   }, [talhoes, searchTalhao, fazendaFilter, usoFilter, fazendaMap]);
 
-  // Validação visual em tempo real do código CAR-SP (sem bloquear edição parcial)
-  const carTrimmed = fazForm.codigo_car.trim();
-  const carIsValid = carTrimmed ? isValidCarCodeSp(carTrimmed) : false;
-
   // Handlers Fazenda
   const openCreateFazenda = () => {
-    setFazForm(EMPTY_FAZENDA);
+    setFazForm({
+      ...EMPTY_FAZENDA,
+      cars: [{ codigo_car: '', apelido: '' }],
+    });
     setFazErrors({});
     setFazModalOpen(true);
   };
 
   const openEditFazenda = (item: Fazenda) => {
+    const existingCars = carsByFazenda.get(item.id) ?? [];
+    const carDrafts: FazendaCarDraft[] =
+      existingCars.length > 0
+        ? existingCars.map((c) => ({
+            id: c.id,
+            codigo_car: c.codigo_car,
+            apelido: c.apelido ?? '',
+          }))
+        : item.codigo_car
+          ? [{ codigo_car: item.codigo_car, apelido: '' }]
+          : [{ codigo_car: '', apelido: '' }];
+
     setFazForm({
       id: item.id,
       nome: item.nome,
-      codigo_car: item.codigo_car ?? '',
+      cpf_cnpj: item.cpf_cnpj ?? '',
+      cars: carDrafts,
       municipio: item.municipio ?? '',
       uf: item.uf || 'SP',
       area_total_ha: formatNumericInput(item.area_total_ha),
@@ -163,6 +212,29 @@ export function FazendasTalhoesTab() {
     });
     setFazErrors({});
     setFazModalOpen(true);
+  };
+
+  const handleAddCarRow = () => {
+    setFazForm((prev) => ({
+      ...prev,
+      cars: [...prev.cars, { codigo_car: '', apelido: '' }],
+    }));
+  };
+
+  const handleUpdateCarRow = (idx: number, field: 'codigo_car' | 'apelido', value: string) => {
+    setFazForm((prev) => ({
+      ...prev,
+      cars: prev.cars.map((row, i) => (i === idx ? { ...row, [field]: value } : row)),
+    }));
+  };
+
+  const handleRemoveCarRow = (idx: number) => {
+    setFazForm((prev) => {
+      if (prev.cars.length <= 1) {
+        return { ...prev, cars: [{ codigo_car: '', apelido: '' }] };
+      }
+      return { ...prev, cars: prev.cars.filter((_, i) => i !== idx) };
+    });
   };
 
   const handleSaveFazenda = async (e: React.FormEvent) => {
@@ -186,30 +258,81 @@ export function FazendasTalhoesTab() {
       errs.longitude = 'Longitude deve estar entre -180 e 180.';
     }
 
+    const docDigits = fazForm.cpf_cnpj.replace(/\D/g, '');
+    if (fazForm.cpf_cnpj.trim() && docDigits.length !== 11 && docDigits.length !== 14) {
+      errs.cpf_cnpj = 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.';
+    }
+
     setFazErrors(errs);
     if (Object.keys(errs).length > 0) return;
 
     setSavingFaz(true);
     try {
-      const codigoCarClean = fazForm.codigo_car.trim()
-        ? fazForm.codigo_car.trim().toUpperCase()
-        : null;
-      await saveFazenda({
+      // Deduplica códigos CAR preenchidos preservando ordem
+      const seenCodes = new Set<string>();
+      const cleanedCars: FazendaCarDraft[] = [];
+      for (const row of fazForm.cars) {
+        const code = row.codigo_car.trim().toUpperCase();
+        if (!code || seenCodes.has(code)) continue;
+        seenCodes.add(code);
+        cleanedCars.push({
+          id: row.id,
+          codigo_car: code,
+          apelido: row.apelido.trim(),
+        });
+      }
+
+      const ufClean = fazForm.uf.trim().toUpperCase();
+      const municipioClean = nullableString(fazForm.municipio);
+
+      const savedFazenda = await saveFazenda({
         id: fazForm.id,
         nome: fazForm.nome.trim(),
-        codigo_car: codigoCarClean,
-        municipio: nullableString(fazForm.municipio),
-        uf: fazForm.uf.trim().toUpperCase(),
+        cpf_cnpj: nullableString(fazForm.cpf_cnpj),
+        codigo_car: cleanedCars[0]?.codigo_car ?? null,
+        municipio: municipioClean,
+        uf: ufClean,
         area_total_ha: area ?? 0,
         latitude: lat,
         longitude: lng,
         observacoes: nullableString(fazForm.observacoes),
         ativo: fazForm.ativo,
       });
+
+      const previousCars = fazForm.id ? (carsByFazenda.get(fazForm.id) ?? []) : [];
+      const previousById = new Map(previousCars.map((c) => [c.id, c]));
+      const keptIds = new Set(cleanedCars.map((c) => c.id).filter(Boolean) as string[]);
+
+      // Remove CARs excluídos no formulário
+      for (const prev of previousCars) {
+        if (!keptIds.has(prev.id)) {
+          await deleteFazendaCar(prev.id);
+        }
+      }
+
+      // Salva/atualiza CARs mantendo polígono e área já obtidos no mapa
+      for (const car of cleanedCars) {
+        const existing = car.id ? previousById.get(car.id) : undefined;
+        await saveFazendaCar({
+          id: existing?.id,
+          fazenda_id: savedFazenda.id,
+          codigo_car: car.codigo_car,
+          apelido: car.apelido || null,
+          municipio: existing?.municipio ?? municipioClean,
+          uf: existing?.uf ?? ufClean,
+          area_ha: existing?.area_ha ?? 0,
+          situacao: existing?.situacao ?? null,
+          poligono_geojson: existing?.poligono_geojson ?? null,
+        });
+      }
+
       addToast({
         type: 'success',
         title: fazForm.id ? 'Propriedade atualizada' : 'Propriedade cadastrada',
-        description: fazForm.nome.trim(),
+        description:
+          cleanedCars.length > 1
+            ? `${fazForm.nome.trim()} (${cleanedCars.length} CARs vinculados)`
+            : fazForm.nome.trim(),
       });
       setFazModalOpen(false);
     } catch (err) {
@@ -261,7 +384,7 @@ export function FazendasTalhoesTab() {
       fazenda_id: item.fazenda_id,
       nome: item.nome,
       codigo: item.codigo ?? '',
-      area_ha: formatNumericInput(item.area_ha),
+      area_ha: item.area_ha > 0 ? formatNumericInput(item.area_ha) : '',
       tipo_uso: item.tipo_uso,
       cor_mapa: item.cor_mapa || '#16a34a',
       ativo: item.ativo,
@@ -275,9 +398,10 @@ export function FazendasTalhoesTab() {
     const errs: Partial<Record<keyof TalhaoFormState, string>> = {};
     if (!talForm.fazenda_id) errs.fazenda_id = 'Selecione a fazenda.';
     if (!talForm.nome.trim()) errs.nome = 'Informe o nome do talhão.';
-    const area = parseLocaleNumber(talForm.area_ha);
-    if (area === null || Number.isNaN(area) || area <= 0) {
-      errs.area_ha = 'Informe uma área maior que zero (ha).';
+    const areaRaw = talForm.area_ha.trim();
+    const area = areaRaw ? parseLocaleNumber(areaRaw) : 0;
+    if (areaRaw && (area === null || Number.isNaN(area) || area < 0)) {
+      errs.area_ha = 'Informe uma área válida (>= 0) ou deixe em branco.';
     }
 
     setTalErrors(errs);
@@ -392,7 +516,9 @@ export function FazendasTalhoesTab() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {filteredFazendas.map((faz) => {
                 const stats = talhoesCountByFazenda.get(faz.id) ?? { count: 0, area: 0 };
-                const validCar = faz.codigo_car ? isValidCarCodeSp(faz.codigo_car) : false;
+                const cars = carsByFazenda.get(faz.id) ?? [];
+                const primaryCar = cars[0]?.codigo_car ?? faz.codigo_car;
+                const validCar = primaryCar ? isValidCarCodeSp(primaryCar) : false;
                 return (
                   <Card key={faz.id} padding="md" className={!faz.ativo ? 'opacity-70' : ''}>
                     <div className="flex items-start justify-between gap-3">
@@ -406,6 +532,11 @@ export function FazendasTalhoesTab() {
                         <p className="mt-1 flex items-center gap-1 text-xs text-slate-500">
                           <MapPin className="h-3.5 w-3.5 shrink-0" />
                           {[faz.municipio, faz.uf].filter(Boolean).join('/') || 'Município não informado'}
+                          {faz.cpf_cnpj && (
+                            <span className="ml-2 font-mono text-[11px] text-slate-600">
+                              • {faz.cpf_cnpj}
+                            </span>
+                          )}
                           {faz.latitude !== null && faz.longitude !== null && (
                             <span className="ml-2 font-mono text-[11px] text-slate-400">
                               ({formatNumber(faz.latitude, 4)}, {formatNumber(faz.longitude, 4)})
@@ -458,7 +589,41 @@ export function FazendasTalhoesTab() {
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                      {faz.codigo_car ? (
+                      {cars.length > 0 ? (
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 text-xs flex-wrap">
+                            {validCar ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                            ) : (
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            )}
+                            <span className="font-mono text-[11px] text-slate-600 truncate">
+                              {cars[0].apelido ? `${cars[0].apelido}: ` : ''}
+                              {cars[0].codigo_car}
+                            </span>
+                            <Badge variant={validCar ? 'green' : 'amber'}>
+                              {cars.length > 1
+                                ? `${cars.length} CARs vinculados`
+                                : validCar
+                                  ? 'CAR-SP válido'
+                                  : 'Formato pendente'}
+                            </Badge>
+                          </div>
+                          {cars.length > 1 && (
+                            <div className="pl-5 space-y-0.5">
+                              {cars.slice(1).map((c) => (
+                                <p
+                                  key={c.id}
+                                  className="font-mono text-[10px] text-slate-500 truncate"
+                                >
+                                  {c.apelido ? `${c.apelido}: ` : ''}
+                                  {c.codigo_car}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : faz.codigo_car ? (
                         <div className="flex items-center gap-1.5 text-xs min-w-0">
                           {validCar ? (
                             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
@@ -722,45 +887,109 @@ export function FazendasTalhoesTab() {
         }
       >
         <form id="fazenda-form" onSubmit={(e) => void handleSaveFazenda(e)} className="space-y-4">
-          <Input
-            label="Nome da fazenda / sítio *"
-            value={fazForm.nome}
-            onChange={(e) => setFazForm({ ...fazForm, nome: e.target.value })}
-            error={fazErrors.nome}
-            placeholder="Ex.: Sítio Boa Esperança"
-            required
-          />
-
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <Input
+                label="Nome da fazenda / sítio *"
+                value={fazForm.nome}
+                onChange={(e) => setFazForm({ ...fazForm, nome: e.target.value })}
+                error={fazErrors.nome}
+                placeholder="Ex.: Sítio Boa Esperança"
+                required
+              />
+            </div>
             <Input
-              label="Código CAR (São Paulo)"
-              value={fazForm.codigo_car}
-              onChange={(e) => setFazForm({ ...fazForm, codigo_car: e.target.value })}
-              placeholder="SP-3538709-A1B2C3D4E5F678901234567890123456"
-              className="font-mono text-xs sm:text-sm"
+              label="CPF / CNPJ do produtor"
+              value={fazForm.cpf_cnpj}
+              onChange={(e) => setFazForm({ ...fazForm, cpf_cnpj: e.target.value })}
+              error={fazErrors.cpf_cnpj}
+              placeholder="000.000.000-00"
+              hint="Usado para validar NF-e."
             />
-            {carTrimmed ? (
-              carIsValid ? (
-                <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  Formato CAR-SP válido!
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-semibold text-slate-800">Códigos CAR (São Paulo)</p>
+                <p className="text-[11px] text-slate-500">
+                  Adicione um ou mais CARs caso a propriedade possua várias divisões/matrículas.
                 </p>
-              ) : (
-                <p className="flex items-start gap-1.5 text-xs text-amber-700">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                  <span>
-                    Formato CAR-SP incompleto ou diferente do padrão oficial (
-                    <code className="font-mono">SP-XXXXXXX-32 caracteres hex</code>). Você pode
-                    salvar e completar depois.
-                  </span>
-                </p>
-              )
-            ) : (
-              <p className="text-xs text-slate-500">
-                Opcional. Padrão SP: <code className="font-mono">SP-0000000-XXXXXXXX...</code>{' '}
-                (com ou sem pontos a cada 4 dígitos).
-              </p>
-            )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                icon={<Plus className="h-3.5 w-3.5" />}
+                onClick={handleAddCarRow}
+              >
+                Adicionar CAR
+              </Button>
+            </div>
+
+            <div className="space-y-2.5">
+              {fazForm.cars.map((carRow, idx) => {
+                const trimmed = carRow.codigo_car.trim();
+                const valid = trimmed ? isValidCarCodeSp(trimmed) : false;
+                return (
+                  <div
+                    key={carRow.id ?? `new-${idx}`}
+                    className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2"
+                  >
+                    <div className="flex items-start gap-2">
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <Input
+                          label={
+                            fazForm.cars.length > 1
+                              ? `Código CAR #${idx + 1}`
+                              : 'Código CAR (São Paulo)'
+                          }
+                          value={carRow.codigo_car}
+                          onChange={(e) => handleUpdateCarRow(idx, 'codigo_car', e.target.value)}
+                          placeholder="SP-3538709-A1B2C3D4E5F678901234567890123456"
+                          className="font-mono text-xs sm:text-sm"
+                        />
+                        <Input
+                          label="Identificação / Divisão (opcional)"
+                          value={carRow.apelido}
+                          onChange={(e) => handleUpdateCarRow(idx, 'apelido', e.target.value)}
+                          placeholder="Ex.: Divisão Norte, Gleba 2, Matrícula 123"
+                        />
+                      </div>
+                      {(fazForm.cars.length > 1 || trimmed.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCarRow(idx)}
+                          title="Remover CAR"
+                          aria-label={`Remover CAR ${idx + 1}`}
+                          className="mt-6 rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors shrink-0"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    {trimmed ? (
+                      valid ? (
+                        <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          Formato CAR-SP válido!
+                        </p>
+                      ) : (
+                        <p className="flex items-start gap-1.5 text-xs text-amber-700">
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            Formato CAR-SP incompleto ou diferente do padrão oficial (
+                            <code className="font-mono">SP-XXXXXXX-32 caracteres hex</code>). Você
+                            pode salvar e completar depois.
+                          </span>
+                        </p>
+                      )
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -873,13 +1102,13 @@ export function FazendasTalhoesTab() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Input
-              label="Área (ha) *"
+              label="Área (ha)"
               inputMode="decimal"
               value={talForm.area_ha}
               onChange={(e) => setTalForm({ ...talForm, area_ha: e.target.value })}
               error={talErrors.area_ha}
-              placeholder="Ex.: 32,0"
-              required
+              placeholder="Opcional — ou desenhe no mapa"
+              hint="Opcional. Calculada automaticamente ao desenhar o polígono."
             />
             <Select
               label="Tipo de uso *"

@@ -114,6 +114,7 @@ export function createDemoSeed(): SnapshotDadosErp {
         id: DEMO_FAZENDA_ID,
         organizacao_id: DEMO_ORG_ID,
         nome: 'Sítio Boa Esperança — Piracicaba/SP',
+        cpf_cnpj: '12.345.678/0001-90',
         codigo_car: 'SP-3538709-A1B2C3D4E5F678901234567890123456',
         municipio: 'Piracicaba',
         uf: 'SP',
@@ -1571,6 +1572,8 @@ export function createDemoSeed(): SnapshotDadosErp {
         updated_at: nowIso,
       },
     ],
+    fazendaCars: [],
+    categoriasPersonalizadas: [],
     updatedAt: nowIso,
   };
 }

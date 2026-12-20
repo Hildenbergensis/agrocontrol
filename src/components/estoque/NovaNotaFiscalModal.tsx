@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  FileCode2,
   FileText,
   Plus,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { CentroCustoTipo, NotaFiscalEntradaItemInput } from '../../types/erp';
 import { useErp } from '../../contexts/ErpContext';
@@ -17,6 +20,12 @@ import {
   generateUuid,
   todayLocalISO,
 } from '../../lib/format';
+import {
+  formatCpfCnpj,
+  onlyDigits,
+  parseNfeXml,
+  type ParsedNfeXml,
+} from '../../lib/nfeXmlParser';
 import { Badge, Button, Input, Modal, Select, Textarea } from '../ui';
 
 interface DraftNfItem {
@@ -26,6 +35,8 @@ interface DraftNfItem {
   valor_unitario: string;
   lote_fabricante: string;
   validade: string;
+  xmlDescricao?: string;
+  xmlUnidade?: string;
 }
 
 interface NovaNotaFiscalModalProps {
@@ -72,6 +83,7 @@ export function NovaNotaFiscalModal({
   onSuccess,
 }: NovaNotaFiscalModalProps) {
   const {
+    organizacao,
     fornecedores,
     fazendas,
     talhoes,
@@ -108,6 +120,10 @@ export function NovaNotaFiscalModal({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [parsedXml, setParsedXml] = useState<ParsedNfeXml | null>(null);
+  const [xmlFileName, setXmlFileName] = useState<string | null>(null);
+  const [confirmMismatchOpen, setConfirmMismatchOpen] = useState(false);
+  const xmlInputRef = useRef<HTMLInputElement | null>(null);
   const appliedInitialCotacaoRef = useRef<string | null>(null);
 
   const insumosMap = useMemo(() => new Map(insumos.map((i) => [i.id, i])), [insumos]);
@@ -169,6 +185,9 @@ export function NovaNotaFiscalModal({
     setCentroCustoTipo('fazenda');
     setCentroCustoAlvoId('');
     setError(null);
+    setParsedXml(null);
+    setXmlFileName(null);
+    setConfirmMismatchOpen(false);
     appliedInitialCotacaoRef.current = null;
 
     if (initialCotacaoId) {
@@ -259,58 +278,154 @@ export function NovaNotaFiscalModal({
     setItens((prev) => (prev.length <= 1 ? prev : prev.filter((it) => it.key !== key)));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const selectedFazenda = useMemo(
+    () => fazendas.find((f) => f.id === fazendaId) ?? null,
+    [fazendas, fazendaId],
+  );
+
+  // Validação de CPF/CNPJ do destinatário da NF-e contra a fazenda (ou organização)
+  const destinatarioCheck = useMemo(() => {
+    if (!parsedXml) return null;
+    const destDoc = onlyDigits(parsedXml.destinatario.cpfCnpj);
+    if (!destDoc) return null;
+
+    const fazDoc = onlyDigits(selectedFazenda?.cpf_cnpj);
+    const orgDoc = onlyDigits(organizacao?.cnpj_cpf);
+    const refDoc = fazDoc || orgDoc;
+    const refLabel = fazDoc
+      ? `propriedade "${selectedFazenda?.nome ?? 'Selecionada'}"`
+      : orgDoc
+        ? `organização "${organizacao?.nome ?? 'Produtor'}"`
+        : '';
+
+    if (!refDoc) {
+      return {
+        status: 'no_ref' as const,
+        destDoc,
+        destNome: parsedXml.destinatario.nome,
+        refDoc: '',
+        refLabel: '',
+      };
+    }
+
+    if (refDoc !== destDoc) {
+      return {
+        status: 'mismatch' as const,
+        destDoc,
+        destNome: parsedXml.destinatario.nome,
+        refDoc,
+        refLabel,
+      };
+    }
+
+    return {
+      status: 'match' as const,
+      destDoc,
+      destNome: parsedXml.destinatario.nome,
+      refDoc,
+      refLabel,
+    };
+  }, [parsedXml, selectedFazenda, organizacao]);
+
+  const handleImportXmlFile = async (file: File) => {
     setError(null);
+    try {
+      const xmlText = await file.text();
+      const parsed = parseNfeXml(xmlText);
+      setParsedXml(parsed);
+      setXmlFileName(file.name);
 
-    if (!fornecedorId) {
-      setError('Selecione um fornecedor.');
-      return;
-    }
-    if (!numero.trim()) {
-      setError('Informe o número da Nota Fiscal.');
-      return;
-    }
-    const chaveLimpa = chaveAcesso.replace(/\D/g, '');
-    if (chaveAcesso.trim() && chaveLimpa.length !== 44) {
-      setError('A chave de acesso da NF-e deve ter exatamente 44 dígitos numéricos.');
-      return;
-    }
-    if (itens.length === 0) {
-      setError('Adicione pelo menos um item na Nota Fiscal.');
-      return;
-    }
+      if (parsed.numero) setNumero(parsed.numero);
+      if (parsed.serie) setSerie(parsed.serie);
+      if (parsed.chaveAcesso) setChaveAcesso(parsed.chaveAcesso);
+      if (parsed.dataEmissao) setDataEmissao(parsed.dataEmissao);
+      setValorFrete(parsed.valorFrete > 0 ? String(parsed.valorFrete) : '');
+      setValorOutros(parsed.valorOutros > 0 ? String(parsed.valorOutros) : '');
+      if (parsed.dataVencimento) setDataVencimento(parsed.dataVencimento);
+      if (parsed.observacoes) setObservacoes(parsed.observacoes);
 
-    const itensValidados: NotaFiscalEntradaItemInput[] = [];
+      // Tenta localizar fornecedor pelo CNPJ/CPF ou nome
+      const emitDoc = onlyDigits(parsed.emitente.cpfCnpj);
+      const norm = (s: string) =>
+        s
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .trim();
 
-    for (let i = 0; i < itens.length; i += 1) {
-      const it = itens[i];
-      const ins = insumosMap.get(it.insumo_id);
-      if (!ins) {
-        setError(`Item ${i + 1}: selecione um insumo válido.`);
-        return;
+      const matchedForn =
+        ativosFornecedores.find((f) => emitDoc && onlyDigits(f.cpf_cnpj) === emitDoc) ??
+        ativosFornecedores.find((f) => {
+          const fn = norm(f.nome_razao_social);
+          const ff = norm(f.nome_fantasia ?? '');
+          const en = norm(parsed.emitente.nome);
+          const ef = norm(parsed.emitente.fantasia ?? '');
+          return (en && (fn.includes(en) || en.includes(fn))) || (ef && ff && (ff.includes(ef) || ef.includes(ff)));
+        });
+      if (matchedForn) {
+        setFornecedorId(matchedForn.id);
       }
-      const qtd = Number(it.quantidade.replace(',', '.'));
-      const valUnit = Number(it.valor_unitario.replace(',', '.'));
-      if (!Number.isFinite(qtd) || qtd <= 0) {
-        setError(`Item ${i + 1} (${ins.nome}): quantidade deve ser maior que zero.`);
-        return;
-      }
-      if (!Number.isFinite(valUnit) || valUnit < 0) {
-        setError(`Item ${i + 1} (${ins.nome}): valor unitário deve ser zero ou positivo.`);
-        return;
-      }
-      itensValidados.push({
-        insumo_id: ins.id,
-        descricao: ins.nome,
-        unidade: ins.unidade,
-        quantidade: qtd,
-        valor_unitario: valUnit,
-        lote_fabricante: it.lote_fabricante.trim() || null,
-        data_validade: it.validade.trim() || null,
-      });
-    }
 
+      // Tenta localizar fazenda de destino pelo CPF/CNPJ do destinatário
+      const destDoc = onlyDigits(parsed.destinatario.cpfCnpj);
+      if (destDoc) {
+        const matchedFaz = fazendas.find((f) => onlyDigits(f.cpf_cnpj) === destDoc);
+        if (matchedFaz) {
+          setFazendaId(matchedFaz.id);
+        }
+      }
+
+      // Preenche itens tentando casar código interno ou nome com os insumos cadastrados
+      if (parsed.itens.length > 0) {
+        const mappedItems: DraftNfItem[] = parsed.itens.map((xmlItem) => {
+          const xmlDescNorm = norm(xmlItem.descricao);
+          const xmlCodNorm = norm(xmlItem.codigoProduto);
+          const matchedIns =
+            ativosInsumos.find(
+              (ins) => xmlCodNorm && ins.codigo_interno && norm(ins.codigo_interno) === xmlCodNorm,
+            ) ??
+            ativosInsumos.find((ins) => {
+              const insNorm = norm(ins.nome);
+              return insNorm && (xmlDescNorm.includes(insNorm) || insNorm.includes(xmlDescNorm));
+            });
+
+          return {
+            key: generateUuid(),
+            insumo_id: matchedIns?.id ?? '',
+            quantidade: String(xmlItem.quantidade),
+            valor_unitario: String(xmlItem.valorUnitario),
+            lote_fabricante: xmlItem.lote ?? '',
+            validade: xmlItem.validade ?? '',
+            xmlDescricao: xmlItem.descricao,
+            xmlUnidade: xmlItem.unidade,
+          };
+        });
+        setItens(mappedItems);
+
+        const semMatch = mappedItems.filter((m) => !m.insumo_id).length;
+        addToast({
+          type: semMatch > 0 || !matchedForn ? 'warning' : 'success',
+          title: `XML da NF ${parsed.numero || ''} importado`,
+          description:
+            semMatch > 0
+              ? `${mappedItems.length} item(ns) lido(s). Selecione o insumo correspondente em ${semMatch} item(ns).`
+              : `${mappedItems.length} item(ns) preenchido(s) automaticamente.`,
+        });
+      } else {
+        addToast({
+          type: 'info',
+          title: `XML da NF ${parsed.numero || ''} importado`,
+          description: 'Cabeçalho preenchido. Adicione os itens manualmente.',
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível ler o arquivo XML.';
+      setError(msg);
+      addToast({ type: 'error', title: 'Erro ao importar XML', description: msg });
+    }
+  };
+
+  const persistNotaFiscal = async (itensValidados: NotaFiscalEntradaItemInput[], chaveLimpa: string) => {
     const selectedTalhaoSafra =
       centroCustoTipo === 'cultura_safra' && centroCustoAlvoId
         ? talhaoSafras.find((ts) => ts.id === centroCustoAlvoId) ?? null
@@ -329,6 +444,7 @@ export function NovaNotaFiscalModal({
         data_entrada: dataEntrada,
         valor_frete: totais.frete,
         valor_outros: totais.outros,
+        xml_referencia: xmlFileName || null,
         observacoes: observacoes.trim() || null,
         gerar_conta_pagar: gerarContaPagar,
         data_vencimento_conta: gerarContaPagar ? dataVencimento : undefined,
@@ -362,6 +478,7 @@ export function NovaNotaFiscalModal({
           ? `Estoque e custo médio atualizados. Conta a pagar de ${formatCurrencyBRL(totais.total)} gerada.`
           : 'Estoque e custo médio ponderado atualizados.',
       });
+      setConfirmMismatchOpen(false);
       onSuccess?.();
       onClose();
     } catch (err) {
@@ -371,6 +488,83 @@ export function NovaNotaFiscalModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  const validateAndBuildItems = (): { itensValidados: NotaFiscalEntradaItemInput[]; chaveLimpa: string } | null => {
+    setError(null);
+
+    if (!fornecedorId) {
+      setError('Selecione um fornecedor.');
+      return null;
+    }
+    if (!numero.trim()) {
+      setError('Informe o número da Nota Fiscal.');
+      return null;
+    }
+    const chaveLimpa = chaveAcesso.replace(/\D/g, '');
+    if (chaveAcesso.trim() && chaveLimpa.length !== 44) {
+      setError('A chave de acesso da NF-e deve ter exatamente 44 dígitos numéricos.');
+      return null;
+    }
+    if (itens.length === 0) {
+      setError('Adicione pelo menos um item na Nota Fiscal.');
+      return null;
+    }
+
+    const itensValidados: NotaFiscalEntradaItemInput[] = [];
+
+    for (let i = 0; i < itens.length; i += 1) {
+      const it = itens[i];
+      const ins = insumosMap.get(it.insumo_id);
+      if (!ins) {
+        setError(`Item ${i + 1}: selecione um insumo válido.`);
+        return null;
+      }
+      const qtd = Number(it.quantidade.replace(',', '.'));
+      const valUnit = Number(it.valor_unitario.replace(',', '.'));
+      if (!Number.isFinite(qtd) || qtd <= 0) {
+        setError(`Item ${i + 1} (${ins.nome}): quantidade deve ser maior que zero.`);
+        return null;
+      }
+      if (!Number.isFinite(valUnit) || valUnit < 0) {
+        setError(`Item ${i + 1} (${ins.nome}): valor unitário deve ser zero ou positivo.`);
+        return null;
+      }
+      itensValidados.push({
+        insumo_id: ins.id,
+        descricao: ins.nome,
+        unidade: ins.unidade,
+        quantidade: qtd,
+        valor_unitario: valUnit,
+        lote_fabricante: it.lote_fabricante.trim() || null,
+        data_validade: it.validade.trim() || null,
+      });
+    }
+
+    return { itensValidados, chaveLimpa };
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const validated = validateAndBuildItems();
+    if (!validated) return;
+
+    // Se houver divergência entre o CPF/CNPJ do destinatário no XML e o da propriedade, pede confirmação
+    if (destinatarioCheck?.status === 'mismatch') {
+      setConfirmMismatchOpen(true);
+      return;
+    }
+
+    await persistNotaFiscal(validated.itensValidados, validated.chaveLimpa);
+  };
+
+  const handleConfirmMismatchContinue = async () => {
+    const validated = validateAndBuildItems();
+    if (!validated) {
+      setConfirmMismatchOpen(false);
+      return;
+    }
+    await persistNotaFiscal(validated.itensValidados, validated.chaveLimpa);
   };
 
   return (
@@ -400,6 +594,102 @@ export function NovaNotaFiscalModal({
       }
     >
       <form id="nova-nf-form" onSubmit={handleSubmit} className="space-y-6">
+        {/* Importação de XML da NF-e */}
+        <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 space-y-2.5">
+          <input
+            ref={xmlInputRef}
+            type="file"
+            accept=".xml,application/xml,text/xml"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                void handleImportXmlFile(file);
+              }
+              e.target.value = '';
+            }}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-sky-900">
+              <FileCode2 className="h-4 w-4 text-sky-700 shrink-0" />
+              <span>Importar XML da NF-e (preenchimento automático)</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="border-sky-300 bg-white text-sky-900 hover:bg-sky-100"
+              icon={<Upload className="h-3.5 w-3.5" />}
+              onClick={() => xmlInputRef.current?.click()}
+            >
+              {xmlFileName ? 'Trocar XML' : 'Selecionar XML (.xml)'}
+            </Button>
+          </div>
+
+          {parsedXml ? (
+            <div className="rounded-lg border border-sky-200 bg-white/90 p-2.5 text-xs space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800 truncate">
+                  Arquivo: {xmlFileName}
+                </span>
+                <Badge variant="blue">{parsedXml.itens.length} item(ns) no XML</Badge>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                <strong>Emitente:</strong> {parsedXml.emitente.nome || '—'}
+                {parsedXml.emitente.cpfCnpj && ` (${formatCpfCnpj(parsedXml.emitente.cpfCnpj)})`}
+              </p>
+              <p className="text-[11px] text-slate-600">
+                <strong>Destinatário:</strong> {parsedXml.destinatario.nome || '—'}
+                {parsedXml.destinatario.cpfCnpj &&
+                  ` (${formatCpfCnpj(parsedXml.destinatario.cpfCnpj)})`}
+              </p>
+            </div>
+          ) : (
+            <p className="text-[11px] text-sky-800/90">
+              Envie o arquivo <code className="font-mono">.xml</code> da NF-e para preencher
+              número, série, chave, fornecedor, itens, frete e validar o CPF/CNPJ do destinatário.
+            </p>
+          )}
+
+          {destinatarioCheck?.status === 'mismatch' && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-bold">
+                  Atenção: NF-e emitida para outro CPF/CNPJ!
+                </p>
+                <p className="text-[11px] leading-relaxed">
+                  O destinatário da nota é{' '}
+                  <strong>
+                    {destinatarioCheck.destNome || 'não informado'} (
+                    {formatCpfCnpj(destinatarioCheck.destDoc)})
+                  </strong>
+                  , diferente do documento cadastrado na {destinatarioCheck.refLabel} (
+                  <strong>{formatCpfCnpj(destinatarioCheck.refDoc)}</strong>). Você poderá confirmar
+                  se deseja continuar mesmo assim ao salvar.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {destinatarioCheck?.status === 'match' && (
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Destinatário validado ({formatCpfCnpj(destinatarioCheck.destDoc)}) — corresponde ao
+                CPF/CNPJ cadastrado na {destinatarioCheck.refLabel}.
+              </span>
+            </div>
+          )}
+
+          {destinatarioCheck?.status === 'no_ref' && (
+            <p className="text-[11px] text-slate-500">
+              Dica: cadastre o CPF/CNPJ na propriedade em <strong>Cadastros → Fazendas</strong> para
+              ativar a validação automática do destinatário da NF-e.
+            </p>
+          )}
+        </div>
+
         {/* Vínculo opcional com Cotação / Pedido */}
         <div className="rounded-xl border border-agro-200 bg-agro-50/60 p-3.5 space-y-2.5">
           <div className="flex items-center gap-2 text-xs font-semibold text-agro-900">
@@ -550,7 +840,15 @@ export function NovaNotaFiscalModal({
                   className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-700">Item #{idx + 1}</span>
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-slate-700">Item #{idx + 1}</span>
+                      {item.xmlDescricao && (
+                        <span className="ml-2 text-[11px] text-sky-700 font-medium">
+                          XML: {item.xmlDescricao}
+                          {item.xmlUnidade ? ` (${item.xmlUnidade})` : ''}
+                        </span>
+                      )}
+                    </div>
                     {itens.length > 1 && (
                       <button
                         type="button"
@@ -780,6 +1078,53 @@ export function NovaNotaFiscalModal({
           </div>
         )}
       </form>
+
+      {/* Confirmação quando o CPF/CNPJ do destinatário da NF-e diverge da fazenda */}
+      <Modal
+        open={confirmMismatchOpen}
+        onClose={() => setConfirmMismatchOpen(false)}
+        title="CPF/CNPJ divergente na Nota Fiscal"
+        subtitle="Esta NF-e não foi emitida contra o CPF/CNPJ da propriedade selecionada."
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setConfirmMismatchOpen(false)}
+              disabled={saving}
+            >
+              Cancelar
+            </Button>
+            <Button
+              variant="primary"
+              loading={saving}
+              onClick={() => void handleConfirmMismatchContinue()}
+            >
+              Continuar mesmo assim
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs sm:text-sm text-slate-700">
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs">
+              <p>
+                <strong>Destinatário da NF-e:</strong>{' '}
+                {destinatarioCheck?.destNome || '—'} (
+                {formatCpfCnpj(destinatarioCheck?.destDoc)})
+              </p>
+              <p>
+                <strong>Cadastrado na {destinatarioCheck?.refLabel}:</strong>{' '}
+                {formatCpfCnpj(destinatarioCheck?.refDoc)}
+              </p>
+            </div>
+          </div>
+          <p className="text-xs text-slate-600">
+            Deseja registrar a entrada desta Nota Fiscal no estoque e financeiro mesmo assim?
+          </p>
+        </div>
+      </Modal>
     </Modal>
   );
 }

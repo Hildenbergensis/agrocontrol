@@ -134,6 +134,7 @@ export interface Fazenda {
   id: string;
   organizacao_id: string;
   nome: string;
+  cpf_cnpj: string | null;
   codigo_car: string | null;
   municipio: string | null;
   uf: string;
@@ -143,6 +144,22 @@ export interface Fazenda {
   poligono_geojson: GeoJsonPolygon | null;
   observacoes: string | null;
   ativo: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// 3.1. fazenda_cars (múltiplos CARs / divisões por propriedade)
+export interface FazendaCar {
+  id: string;
+  organizacao_id: string;
+  fazenda_id: string;
+  codigo_car: string;
+  apelido: string | null;
+  municipio: string | null;
+  uf: string;
+  area_ha: number;
+  situacao: string | null;
+  poligono_geojson: GeoJsonPolygon | null;
   created_at: string;
   updated_at: string;
 }
@@ -274,6 +291,20 @@ export interface Maquina {
   created_at: string;
 }
 
+export type TipoCategoriaPersonalizada = 'insumo' | 'despesa' | 'receita';
+
+export interface CategoriaPersonalizada {
+  id: string;
+  organizacao_id: string;
+  parent_id: string | null;
+  nome: string;
+  tipo: TipoCategoriaPersonalizada;
+  descricao: string | null;
+  ativo: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 // 12. insumos
 export interface Insumo {
   id: string;
@@ -281,6 +312,7 @@ export interface Insumo {
   nome: string;
   codigo_interno: string | null;
   categoria: CategoriaInsumo;
+  subcategoria_id?: string | null;
   unidade: UnidadeInsumo;
   estoque_atual: number;
   estoque_minimo: number;
@@ -598,6 +630,8 @@ export interface SnapshotDadosErp {
   organizacao: Organizacao | null;
   membros: MembroOrganizacao[];
   fazendas: Fazenda[];
+  fazendaCars: FazendaCar[];
+  categoriasPersonalizadas: CategoriaPersonalizada[];
   talhoes: Talhao[];
   safras: Safra[];
   culturas: Cultura[];

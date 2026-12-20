@@ -139,6 +139,7 @@ export function LancamentoModal({
     maquinas,
     fornecedores,
     clientes,
+    categoriasPersonalizadas,
     selectedFazendaId,
   } = useErp();
 
@@ -164,13 +165,45 @@ export function LancamentoModal({
   const baseCategorias = isPagar ? CATEGORIAS_PAGAR : CATEGORIAS_RECEBER;
 
   const categoriaOptions = useMemo(() => {
-    const opts = baseCategorias.map((c) => ({ value: c, label: c }));
+    const targetTipo = isPagar ? 'despesa' : 'receita';
+    const activeCustom = categoriasPersonalizadas.filter(
+      (c) => c.ativo && c.tipo === targetTipo,
+    );
+    const parentMap = new Map(
+      activeCustom.filter((c) => !c.parent_id).map((c) => [c.id, c]),
+    );
+
+    const customLabels: string[] = [];
+    const sortedParents = Array.from(parentMap.values()).sort((a, b) =>
+      a.nome.localeCompare(b.nome, 'pt-BR'),
+    );
+    for (const parent of sortedParents) {
+      const subs = activeCustom
+        .filter((c) => c.parent_id === parent.id)
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      if (subs.length > 0) {
+        for (const sub of subs) {
+          customLabels.push(`${parent.nome} › ${sub.nome}`);
+        }
+      } else {
+        customLabels.push(parent.nome);
+      }
+    }
+
+    const seen = new Set<string>();
+    const opts: Array<{ value: string; label: string }> = [];
+    for (const label of [...customLabels, ...baseCategorias]) {
+      if (seen.has(label)) continue;
+      seen.add(label);
+      opts.push({ value: label, label });
+    }
+
     const current = editing?.categoria || form.categoria;
-    if (current && !baseCategorias.includes(current)) {
+    if (current && !seen.has(current)) {
       opts.unshift({ value: current, label: `${current} (atual)` });
     }
     return opts;
-  }, [baseCategorias, editing?.categoria, form.categoria]);
+  }, [isPagar, categoriasPersonalizadas, baseCategorias, editing?.categoria, form.categoria]);
 
   const formaPagamentoOptions = useMemo(() => {
     const opts = [

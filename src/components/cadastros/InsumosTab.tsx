@@ -36,6 +36,7 @@ interface InsumoFormState {
   nome: string;
   codigo_interno: string;
   categoria: CategoriaInsumo;
+  subcategoria_id: string;
   unidade: UnidadeInsumo;
   estoque_atual: string;
   estoque_minimo: string;
@@ -49,6 +50,7 @@ const EMPTY_FORM: InsumoFormState = {
   nome: '',
   codigo_interno: '',
   categoria: 'defensivo',
+  subcategoria_id: '',
   unidade: 'L',
   estoque_atual: '0',
   estoque_minimo: '0',
@@ -73,9 +75,47 @@ function getStockStatus(insumo: Insumo): {
 }
 
 export function InsumosTab() {
-  const { insumos, saveInsumo, deleteInsumo, addToast } = useErp();
+  const { insumos, categoriasPersonalizadas, saveInsumo, deleteInsumo, addToast } = useErp();
+
+  const subcategoriaInsumoOptions = useMemo(() => {
+    const active = categoriasPersonalizadas.filter((c) => c.ativo && c.tipo === 'insumo');
+    const parents = active
+      .filter((c) => !c.parent_id)
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    const opts: Array<{ value: string; label: string }> = [
+      { value: '', label: 'Sem subcategoria personalizada' },
+    ];
+    for (const p of parents) {
+      const subs = active
+        .filter((c) => c.parent_id === p.id)
+        .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      if (subs.length > 0) {
+        for (const s of subs) {
+          opts.push({ value: s.id, label: `${p.nome} › ${s.nome}` });
+        }
+      } else {
+        opts.push({ value: p.id, label: p.nome });
+      }
+    }
+    return opts;
+  }, [categoriasPersonalizadas]);
+  const subcategoriaLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const byId = new Map(categoriasPersonalizadas.map((c) => [c.id, c]));
+    for (const c of categoriasPersonalizadas) {
+      if (c.parent_id) {
+        const parent = byId.get(c.parent_id);
+        map.set(c.id, parent ? `${parent.nome} › ${c.nome}` : c.nome);
+      } else {
+        map.set(c.id, c.nome);
+      }
+    }
+    return map;
+  }, [categoriasPersonalizadas]);
+
   const [search, setSearch] = useState('');
   const [categoriaFilter, setCategoriaFilter] = useState<string>('all');
+  const [subcategoriaFilter, setSubcategoriaFilter] = useState<string>('all');
   const [estoqueFilter, setEstoqueFilter] = useState<'all' | 'criticos' | 'ok'>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<InsumoFormState>(EMPTY_FORM);
@@ -88,6 +128,9 @@ export function InsumosTab() {
     const q = normalizeText(search);
     return insumos.filter((item) => {
       if (categoriaFilter !== 'all' && item.categoria !== categoriaFilter) return false;
+      if (subcategoriaFilter !== 'all' && (item.subcategoria_id ?? '') !== subcategoriaFilter) {
+        return false;
+      }
       const status = getStockStatus(item);
       if (estoqueFilter === 'criticos' && status.level === 'ok') return false;
       if (estoqueFilter === 'ok' && status.level !== 'ok') return false;
@@ -97,10 +140,11 @@ export function InsumosTab() {
         item.codigo_interno,
         item.principio_ativo,
         CATEGORIA_INSUMO_LABELS[item.categoria],
+        item.subcategoria_id ? subcategoriaLabelMap.get(item.subcategoria_id) : '',
         item.unidade,
       ].some((f) => normalizeText(f).includes(q));
     });
-  }, [insumos, search, categoriaFilter, estoqueFilter]);
+  }, [insumos, search, categoriaFilter, subcategoriaFilter, estoqueFilter, subcategoriaLabelMap]);
 
   const criticosCount = useMemo(
     () => insumos.filter((i) => i.ativo && i.estoque_atual <= i.estoque_minimo).length,
@@ -125,6 +169,7 @@ export function InsumosTab() {
       nome: item.nome,
       codigo_interno: item.codigo_interno ?? '',
       categoria: item.categoria,
+      subcategoria_id: item.subcategoria_id ?? '',
       unidade: item.unidade,
       estoque_atual: formatNumericInput(item.estoque_atual),
       estoque_minimo: formatNumericInput(item.estoque_minimo),
@@ -177,6 +222,7 @@ export function InsumosTab() {
         nome: form.nome.trim(),
         codigo_interno: nullableString(form.codigo_interno),
         categoria: form.categoria,
+        subcategoria_id: form.subcategoria_id || null,
         unidade: form.unidade,
         estoque_minimo: estMin ?? 0,
         principio_ativo: nullableString(form.principio_ativo),
@@ -263,16 +309,33 @@ export function InsumosTab() {
             <select
               value={categoriaFilter}
               onChange={(e) => setCategoriaFilter(e.target.value)}
-              aria-label="Filtrar categoria"
+              aria-label="Filtrar tipo de insumo"
               className={filterSelectClass}
             >
-              <option value="all">Todas categorias</option>
+              <option value="all">Todos os tipos</option>
               {CATEGORIA_INSUMO_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
               ))}
             </select>
+            {subcategoriaInsumoOptions.length > 1 && (
+              <select
+                value={subcategoriaFilter}
+                onChange={(e) => setSubcategoriaFilter(e.target.value)}
+                aria-label="Filtrar subcategoria personalizada"
+                className={filterSelectClass}
+              >
+                <option value="all">Todas subcategorias</option>
+                {subcategoriaInsumoOptions
+                  .filter((o) => o.value)
+                  .map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+              </select>
+            )}
             <select
               value={estoqueFilter}
               onChange={(e) => setEstoqueFilter(e.target.value as 'all' | 'criticos' | 'ok')}
@@ -436,9 +499,16 @@ export function InsumosTab() {
                           </div>
                         </td>
                         <td className={tableCellClass}>
-                          <Badge variant={CATEGORIA_INSUMO_BADGE[item.categoria]}>
-                            {CATEGORIA_INSUMO_LABELS[item.categoria]}
-                          </Badge>
+                          <div className="space-y-1">
+                            <Badge variant={CATEGORIA_INSUMO_BADGE[item.categoria]}>
+                              {CATEGORIA_INSUMO_LABELS[item.categoria]}
+                            </Badge>
+                            {item.subcategoria_id && subcategoriaLabelMap.get(item.subcategoria_id) && (
+                              <div className="text-[11px] text-slate-500">
+                                {subcategoriaLabelMap.get(item.subcategoria_id)}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td className={tableCellClass}>
                           {item.principio_ativo || item.carencia_dias > 0 ? (
@@ -571,6 +641,18 @@ export function InsumosTab() {
               options={UNIDADE_INSUMO_OPTIONS}
             />
           </div>
+
+          <Select
+            label="Subcategoria / Grupo personalizado (opcional)"
+            value={form.subcategoria_id}
+            onChange={(e) => setForm({ ...form, subcategoria_id: e.target.value })}
+            options={subcategoriaInsumoOptions}
+            hint={
+              subcategoriaInsumoOptions.length <= 1
+                ? 'Cadastre grupos e subcategorias na aba Cadastros → Categorias.'
+                : 'Agrupamento criado na aba Cadastros → Categorias.'
+            }
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <Input

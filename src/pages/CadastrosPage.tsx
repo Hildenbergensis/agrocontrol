@@ -5,6 +5,7 @@ import {
   CalendarRange,
   Map as MapIcon,
   Package,
+  Tag,
   Tractor,
   Truck,
   Users,
@@ -17,6 +18,7 @@ import { FazendasTalhoesTab } from '../components/cadastros/FazendasTalhoesTab';
 import { SafrasCulturasTab } from '../components/cadastros/SafrasCulturasTab';
 import { AnimaisTab } from '../components/cadastros/AnimaisTab';
 import { MaquinasTab } from '../components/cadastros/MaquinasTab';
+import { CategoriasTab } from '../components/cadastros/CategoriasTab';
 
 type TabKey =
   | 'fornecedores'
@@ -25,7 +27,8 @@ type TabKey =
   | 'propriedades'
   | 'safras'
   | 'animais'
-  | 'maquinas';
+  | 'maquinas'
+  | 'categorias';
 
 interface TabDef {
   key: TabKey;
@@ -44,6 +47,7 @@ const VALID_TABS = new Set<TabKey>([
   'safras',
   'animais',
   'maquinas',
+  'categorias',
 ]);
 
 export function CadastrosPage() {
@@ -58,6 +62,7 @@ export function CadastrosPage() {
     culturas,
     lotesAnimais,
     maquinas,
+    categoriasPersonalizadas,
     loading,
   } = useErp();
 
@@ -123,6 +128,13 @@ export function CadastrosPage() {
         icon: Tractor,
         count: maquinas.length,
       },
+      {
+        key: 'categorias',
+        label: 'Categorias',
+        shortLabel: 'Categorias',
+        icon: Tag,
+        count: categoriasPersonalizadas.length,
+      },
     ],
     [
       fornecedores.length,
@@ -135,6 +147,7 @@ export function CadastrosPage() {
       culturas.length,
       lotesAnimais.length,
       maquinas.length,
+      categoriasPersonalizadas.length,
     ],
   );
 
@@ -154,7 +167,7 @@ export function CadastrosPage() {
         <nav
           role="tablist"
           aria-label="Categorias de cadastros"
-          className="flex gap-1 overflow-x-auto pb-px scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="flex gap-1 overflow-x-auto lg:flex-wrap lg:overflow-visible pb-px scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -212,6 +225,7 @@ export function CadastrosPage() {
           {activeTab === 'safras' && <SafrasCulturasTab />}
           {activeTab === 'animais' && <AnimaisTab />}
           {activeTab === 'maquinas' && <MaquinasTab />}
+          {activeTab === 'categorias' && <CategoriasTab />}
         </div>
       )}
     </div>

@@ -3,6 +3,7 @@ import type {
   Atividade,
   AtividadeInsumo,
   CarSpResult,
+  CategoriaPersonalizada,
   Cliente,
   Cotacao,
   CotacaoItem,
@@ -11,6 +12,7 @@ import type {
   CustoTalhaoSafra,
   EventoCalendario,
   Fazenda,
+  FazendaCar,
   FinanceiroLancamento,
   Fornecedor,
   Insumo,
@@ -68,6 +70,8 @@ const EMPTY_SNAPSHOT: SnapshotDadosErp = {
   organizacao: null,
   membros: [],
   fazendas: [],
+  fazendaCars: [],
+  categoriasPersonalizadas: [],
   talhoes: [],
   safras: [],
   culturas: [],
@@ -96,6 +100,8 @@ export interface ErpContextValue {
   organizacao: Organizacao | null;
   membros: MembroOrganizacao[];
   fazendas: Fazenda[];
+  fazendaCars: FazendaCar[];
+  categoriasPersonalizadas: CategoriaPersonalizada[];
   talhoes: Talhao[];
   safras: Safra[];
   culturas: Cultura[];
@@ -148,6 +154,12 @@ export interface ErpContextValue {
   // Mutações CRUD
   saveFazenda: (data: Partial<Fazenda>) => Promise<Fazenda>;
   deleteFazenda: (id: string) => Promise<void>;
+  saveFazendaCar: (data: Partial<FazendaCar>) => Promise<FazendaCar>;
+  deleteFazendaCar: (id: string) => Promise<void>;
+  saveCategoriaPersonalizada: (
+    data: Partial<CategoriaPersonalizada>,
+  ) => Promise<CategoriaPersonalizada>;
+  deleteCategoriaPersonalizada: (id: string) => Promise<void>;
   saveTalhao: (data: Partial<Talhao>) => Promise<Talhao>;
   deleteTalhao: (id: string) => Promise<void>;
   saveSafra: (data: Partial<Safra>) => Promise<Safra>;
@@ -499,6 +511,8 @@ function ErpProviderInner({ children }: { children: React.ReactNode }) {
       organizacao: snapshot.organizacao,
       membros: snapshot.membros,
       fazendas: snapshot.fazendas,
+      fazendaCars: snapshot.fazendaCars ?? [],
+      categoriasPersonalizadas: snapshot.categoriasPersonalizadas ?? [],
       talhoes: snapshot.talhoes,
       safras: snapshot.safras,
       culturas: snapshot.culturas,
@@ -545,6 +559,10 @@ function ErpProviderInner({ children }: { children: React.ReactNode }) {
 
       saveFazenda: (d) => withRefresh(() => repo.saveFazenda(d)),
       deleteFazenda: (id) => withRefresh(() => repo.deleteFazenda(id)),
+      saveFazendaCar: (d) => withRefresh(() => repo.saveFazendaCar(d)),
+      deleteFazendaCar: (id) => withRefresh(() => repo.deleteFazendaCar(id)),
+      saveCategoriaPersonalizada: (d) => withRefresh(() => repo.saveCategoriaPersonalizada(d)),
+      deleteCategoriaPersonalizada: (id) => withRefresh(() => repo.deleteCategoriaPersonalizada(id)),
       saveTalhao: (d) => withRefresh(() => repo.saveTalhao(d)),
       deleteTalhao: (id) => withRefresh(() => repo.deleteTalhao(id)),
       saveSafra: (d) => withRefresh(() => repo.saveSafra(d)),

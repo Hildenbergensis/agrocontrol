@@ -3,12 +3,15 @@ import {
   MapPin,
   PanelLeftClose,
   PanelLeftOpen,
+  PencilRuler,
   SlidersHorizontal,
 } from 'lucide-react';
 import type {
   CarSpResult,
+  FazendaCar,
   GeoJsonPolygon,
   Talhao,
+  TipoUsoTalhao,
 } from '../types/erp';
 import { useErp } from '../contexts/ErpContext';
 import {
@@ -16,7 +19,8 @@ import {
   isValidCarCodeSp,
 } from '../lib/calculations';
 import { formatNumber } from '../lib/format';
-import { Button, EmptyState } from '../components/ui';
+import { Button, EmptyState, Input, Modal, Select } from '../components/ui';
+import { CORES_MAPA_PRESET, TIPO_USO_TALHAO_OPTIONS } from '../components/cadastros/labels';
 import {
   LeafletMapCanvas,
   type BaseMapType,
@@ -37,6 +41,7 @@ import {
 export function MapaCarPage() {
   const {
     fazendas,
+    fazendaCars,
     talhoes,
     talhaoSafras,
     lotesAnimais,
@@ -49,6 +54,8 @@ export function MapaCarPage() {
     setSelectedFazendaId,
     selectedSafraId,
     saveFazenda,
+    saveFazendaCar,
+    deleteFazendaCar,
     saveTalhao,
     consultarCarSp,
     addToast,
@@ -90,6 +97,16 @@ export function MapaCarPage() {
     if (selectedFazendaId === 'all') return fazendas;
     return fazendas.filter((f) => f.id === selectedFazendaId);
   }, [fazendas, selectedFazendaId]);
+
+  const visibleFazendaCars = useMemo(() => {
+    if (selectedFazendaId === 'all') return fazendaCars;
+    return fazendaCars.filter((c) => c.fazenda_id === selectedFazendaId);
+  }, [fazendaCars, selectedFazendaId]);
+
+  const activeFazendaCars = useMemo(
+    () => fazendaCars.filter((c) => c.fazenda_id === activeFazendaId),
+    [fazendaCars, activeFazendaId],
+  );
 
   const visibleTalhoes = useMemo(() => {
     const base =
@@ -133,12 +150,23 @@ export function MapaCarPage() {
   const [drawPoints, setDrawPoints] = useState<LatLngTuple[]>([]);
   const [savingDraw, setSavingDraw] = useState(false);
 
+  // Modal de criação rápida de talhão no mapa
+  const [newTalhaoOpen, setNewTalhaoOpen] = useState(false);
+  const [newTalhaoNome, setNewTalhaoNome] = useState('');
+  const [newTalhaoCodigo, setNewTalhaoCodigo] = useState('');
+  const [newTalhaoArea, setNewTalhaoArea] = useState('');
+  const [newTalhaoUso, setNewTalhaoUso] = useState<TipoUsoTalhao>('lavoura');
+  const [newTalhaoCor, setNewTalhaoCor] = useState('#16a34a');
+  const [savingNewTalhao, setSavingNewTalhao] = useState(false);
+
   // Consulta CAR-SP
   const [carQuery, setCarQuery] = useState('');
+  const [carApelido, setCarApelido] = useState('');
   const [carLoading, setCarLoading] = useState(false);
   const [carError, setCarError] = useState<string | null>(null);
   const [carResult, setCarResult] = useState<CarSpResult | null>(null);
   const [savingCar, setSavingCar] = useState(false);
+  const [deletingCarId, setDeletingCarId] = useState<string | null>(null);
 
   // Importação GeoJSON/KML
   const [importedGeo, setImportedGeo] = useState<ParseGeoResult | null>(null);
@@ -247,6 +275,86 @@ export function MapaCarPage() {
   const handleToggleWms = useCallback((key: keyof WmsLayerFlags, val: boolean) => {
     setWmsLayers((prev) => ({ ...prev, [key]: val }));
   }, []);
+
+  const handleOpenNewTalhao = useCallback(() => {
+    setNewTalhaoNome('');
+    setNewTalhaoCodigo('');
+    setNewTalhaoArea('');
+    setNewTalhaoUso('lavoura');
+    setNewTalhaoCor(CORES_MAPA_PRESET[panelTalhoes.length % CORES_MAPA_PRESET.length]?.hex ?? '#16a34a');
+    setNewTalhaoOpen(true);
+    setMobilePanelOpen(false);
+  }, [panelTalhoes.length]);
+
+  const handleCreateTalhaoInMap = useCallback(
+    async (startDrawingAfter: boolean) => {
+      if (!activeFazendaId) return;
+      const nome = newTalhaoNome.trim();
+      if (!nome) {
+        addToast({
+          type: 'error',
+          title: 'Informe o nome do talhão',
+          description: 'Digite um nome para identificar o talhão no mapa.',
+        });
+        return;
+      }
+
+      const areaRaw = newTalhaoArea.trim().replace(',', '.');
+      const areaNum = areaRaw ? Number(areaRaw) : 0;
+      if (areaRaw && (!Number.isFinite(areaNum) || areaNum < 0)) {
+        addToast({
+          type: 'error',
+          title: 'Área inválida',
+          description: 'Informe uma área válida (>= 0) ou deixe em branco.',
+        });
+        return;
+      }
+
+      setSavingNewTalhao(true);
+      try {
+        const created = await saveTalhao({
+          fazenda_id: activeFazendaId,
+          nome,
+          codigo: newTalhaoCodigo.trim() || null,
+          area_ha: areaNum,
+          tipo_uso: newTalhaoUso,
+          cor_mapa: newTalhaoCor || '#16a34a',
+          ativo: true,
+        });
+        setNewTalhaoOpen(false);
+        addToast({
+          type: 'success',
+          title: 'Talhão criado',
+          description: startDrawingAfter
+            ? `Clique nos cantos de "${created.nome}" sobre o mapa para desenhar o polígono.`
+            : `"${created.nome}" adicionado à propriedade.`,
+        });
+        if (startDrawingAfter) {
+          setDrawTargetTalhao(created);
+          setDrawPoints([]);
+          setSelectedTalhaoId(null);
+        }
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Erro ao criar talhão',
+          description: err instanceof Error ? err.message : 'Tente novamente.',
+        });
+      } finally {
+        setSavingNewTalhao(false);
+      }
+    },
+    [
+      activeFazendaId,
+      newTalhaoNome,
+      newTalhaoCodigo,
+      newTalhaoArea,
+      newTalhaoUso,
+      newTalhaoCor,
+      saveTalhao,
+      addToast,
+    ],
+  );
 
   const handleStartDraw = useCallback((talhao: Talhao) => {
     setDrawTargetTalhao(talhao);
@@ -361,25 +469,57 @@ export function MapaCarPage() {
     if (!carResult || !activeFazenda) return;
     setSavingCar(true);
     try {
+      const existingCar = activeFazendaCars.find(
+        (c) => c.codigo_car.toUpperCase() === carResult.codigo_car.toUpperCase(),
+      );
+      const areaCar =
+        carResult.area_ha ??
+        (carResult.poligono_geojson
+          ? Number(calculateGeoJsonPolygonAreaHa(carResult.poligono_geojson).toFixed(4))
+          : existingCar?.area_ha ?? 0);
+
+      await saveFazendaCar({
+        id: existingCar?.id,
+        fazenda_id: activeFazenda.id,
+        codigo_car: carResult.codigo_car,
+        apelido: carApelido.trim() || existingCar?.apelido || null,
+        municipio: carResult.municipio ?? existingCar?.municipio ?? activeFazenda.municipio,
+        uf: carResult.uf ?? existingCar?.uf ?? activeFazenda.uf ?? 'SP',
+        area_ha: areaCar,
+        situacao: carResult.situacao ?? existingCar?.situacao ?? null,
+        poligono_geojson: carResult.poligono_geojson ?? existingCar?.poligono_geojson ?? null,
+      });
+
+      // Mantém metadados principais da fazenda sincronizados (área somada dos CARs + centro se vazio)
+      const otherCars = activeFazendaCars.filter((c) => c.id !== existingCar?.id);
+      const totalAreaCars = Number(
+        (otherCars.reduce((acc, c) => acc + Number(c.area_ha || 0), 0) + Number(areaCar || 0)).toFixed(2),
+      );
       const center = carResult.poligono_geojson
         ? getPolygonCenter(carResult.poligono_geojson)
         : null;
+
       await saveFazenda({
         ...activeFazenda,
-        codigo_car: carResult.codigo_car,
-        municipio: carResult.municipio ?? activeFazenda.municipio,
-        uf: carResult.uf ?? activeFazenda.uf,
-        area_total_ha: carResult.area_ha ?? activeFazenda.area_total_ha,
-        poligono_geojson: carResult.poligono_geojson ?? activeFazenda.poligono_geojson,
-        latitude: center ? Number(center[0].toFixed(6)) : activeFazenda.latitude,
-        longitude: center ? Number(center[1].toFixed(6)) : activeFazenda.longitude,
+        codigo_car: activeFazenda.codigo_car || carResult.codigo_car,
+        municipio: activeFazenda.municipio || carResult.municipio || null,
+        uf: activeFazenda.uf || carResult.uf || 'SP',
+        area_total_ha: totalAreaCars > 0 ? totalAreaCars : activeFazenda.area_total_ha,
+        poligono_geojson: activeFazenda.poligono_geojson ?? carResult.poligono_geojson ?? null,
+        latitude:
+          activeFazenda.latitude ?? (center ? Number(center[0].toFixed(6)) : null),
+        longitude:
+          activeFazenda.longitude ?? (center ? Number(center[1].toFixed(6)) : null),
       });
+
       addToast({
         type: 'success',
-        title: 'CAR salvo na propriedade',
-        description: `${activeFazenda.nome} vinculada ao código ${carResult.codigo_car}.`,
+        title: existingCar ? 'CAR atualizado na propriedade' : 'CAR adicionado à propriedade',
+        description: `${activeFazenda.nome} • ${carResult.codigo_car}`,
       });
       setCarResult(null);
+      setCarApelido('');
+      setCarQuery('');
     } catch (err) {
       addToast({
         type: 'error',
@@ -389,7 +529,53 @@ export function MapaCarPage() {
     } finally {
       setSavingCar(false);
     }
-  }, [carResult, activeFazenda, saveFazenda, addToast]);
+  }, [carResult, carApelido, activeFazenda, activeFazendaCars, saveFazendaCar, saveFazenda, addToast]);
+
+  const handleFocusFazendaCar = useCallback((car: FazendaCar) => {
+    setCarQuery(car.codigo_car);
+    setCarApelido(car.apelido ?? '');
+    if (car.poligono_geojson) {
+      setFocusGeometry(car.poligono_geojson);
+      setFocusSignal((s) => s + 1);
+    }
+  }, []);
+
+  const handleDeleteFazendaCar = useCallback(
+    async (car: FazendaCar) => {
+      if (!activeFazenda) return;
+      setDeletingCarId(car.id);
+      try {
+        await deleteFazendaCar(car.id);
+        const remaining = activeFazendaCars.filter((c) => c.id !== car.id);
+        const totalAreaRemaining = Number(
+          remaining.reduce((acc, c) => acc + Number(c.area_ha || 0), 0).toFixed(2),
+        );
+        await saveFazenda({
+          ...activeFazenda,
+          codigo_car: remaining[0]?.codigo_car ?? null,
+          poligono_geojson: remaining[0]?.poligono_geojson ?? null,
+          area_total_ha:
+            remaining.length > 0 && totalAreaRemaining > 0
+              ? totalAreaRemaining
+              : activeFazenda.area_total_ha,
+        });
+        addToast({
+          type: 'info',
+          title: 'CAR removido da propriedade',
+          description: car.codigo_car,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Erro ao remover CAR',
+          description: err instanceof Error ? err.message : 'Tente novamente.',
+        });
+      } finally {
+        setDeletingCarId(null);
+      }
+    },
+    [activeFazenda, activeFazendaCars, deleteFazendaCar, saveFazenda, addToast],
+  );
 
   // Importação GeoJSON/KML
   const handlePickGeoFile = useCallback(
@@ -531,10 +717,16 @@ export function MapaCarPage() {
           <p className="text-xs text-slate-600 truncate hidden sm:block">
             <strong className="text-slate-900">{activeFazenda?.nome}</strong> •{' '}
             {visibleTalhoes.length} talhão(ões)
-            {activeFazenda?.codigo_car && (
-              <span className="ml-2 font-mono text-[11px] text-slate-500">
-                CAR: {activeFazenda.codigo_car}
+            {activeFazendaCars.length > 1 ? (
+              <span className="ml-2 font-semibold text-[11px] text-agro-700">
+                {activeFazendaCars.length} CARs vinculados
               </span>
+            ) : (
+              (activeFazendaCars[0]?.codigo_car || activeFazenda?.codigo_car) && (
+                <span className="ml-2 font-mono text-[11px] text-slate-500">
+                  CAR: {activeFazendaCars[0]?.codigo_car || activeFazenda?.codigo_car}
+                </span>
+              )
             )}
           </p>
         </div>
@@ -551,11 +743,13 @@ export function MapaCarPage() {
           <div className="hidden lg:block w-[320px] shrink-0 h-full min-h-0">
             <MapaControlsPanel
               fazendas={fazendas}
+              fazendaCars={activeFazendaCars}
               activeFazendaId={activeFazendaId}
               onSelectFazenda={handleSelectActiveFazenda}
               talhoes={panelTalhoes}
               selectedTalhaoId={selectedTalhaoId}
               onSelectTalhao={handleSelectTalhao}
+              onCreateTalhao={handleOpenNewTalhao}
               onStartDraw={handleStartDraw}
               isDrawing={Boolean(drawTargetTalhao)}
               baseMap={baseMap}
@@ -569,6 +763,8 @@ export function MapaCarPage() {
                 setCarQuery(v);
                 setCarError(null);
               }}
+              carApelido={carApelido}
+              onChangeCarApelido={setCarApelido}
               carLoading={carLoading}
               carError={carError}
               carResult={carResult}
@@ -578,6 +774,9 @@ export function MapaCarPage() {
                 setCarResult(null);
                 setCarError(null);
               }}
+              onFocusFazendaCar={handleFocusFazendaCar}
+              onDeleteFazendaCar={(c) => void handleDeleteFazendaCar(c)}
+              deletingCarId={deletingCarId}
               savingCar={savingCar}
               importedGeo={importedGeo}
               importError={importError}
@@ -604,11 +803,13 @@ export function MapaCarPage() {
             <div className="relative z-10 w-[88vw] max-w-[350px] h-full p-2">
               <MapaControlsPanel
                 fazendas={fazendas}
+                fazendaCars={activeFazendaCars}
                 activeFazendaId={activeFazendaId}
                 onSelectFazenda={handleSelectActiveFazenda}
                 talhoes={panelTalhoes}
                 selectedTalhaoId={selectedTalhaoId}
                 onSelectTalhao={handleSelectTalhao}
+                onCreateTalhao={handleOpenNewTalhao}
                 onStartDraw={handleStartDraw}
                 isDrawing={Boolean(drawTargetTalhao)}
                 baseMap={baseMap}
@@ -622,6 +823,8 @@ export function MapaCarPage() {
                   setCarQuery(v);
                   setCarError(null);
                 }}
+                carApelido={carApelido}
+                onChangeCarApelido={setCarApelido}
                 carLoading={carLoading}
                 carError={carError}
                 carResult={carResult}
@@ -631,6 +834,9 @@ export function MapaCarPage() {
                   setCarResult(null);
                   setCarError(null);
                 }}
+                onFocusFazendaCar={handleFocusFazendaCar}
+                onDeleteFazendaCar={(c) => void handleDeleteFazendaCar(c)}
+                deletingCarId={deletingCarId}
                 savingCar={savingCar}
                 importedGeo={importedGeo}
                 importError={importError}
@@ -653,6 +859,7 @@ export function MapaCarPage() {
         <div className="flex-1 min-w-0 h-full min-h-0">
           <LeafletMapCanvas
             fazendas={visibleFazendas}
+            fazendaCars={visibleFazendaCars}
             talhoes={visibleTalhoes}
             selectedTalhaoId={selectedTalhaoId}
             onSelectTalhao={handleSelectTalhao}
@@ -694,6 +901,112 @@ export function MapaCarPage() {
           />
         )}
       </div>
+
+      {/* Modal de criação rápida de talhão no mapa */}
+      <Modal
+        open={newTalhaoOpen}
+        onClose={() => setNewTalhaoOpen(false)}
+        title="Novo Talhão no Mapa"
+        subtitle={`Propriedade: ${activeFazenda?.nome ?? 'Selecionada'}`}
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setNewTalhaoOpen(false)}
+              disabled={savingNewTalhao}
+            >
+              Cancelar
+            </Button>
+            <Button
+              variant="outline"
+              loading={savingNewTalhao}
+              onClick={() => void handleCreateTalhaoInMap(false)}
+            >
+              Apenas salvar
+            </Button>
+            <Button
+              variant="primary"
+              loading={savingNewTalhao}
+              icon={<PencilRuler className="h-4 w-4" />}
+              onClick={() => void handleCreateTalhaoInMap(true)}
+            >
+              Criar e desenhar
+            </Button>
+          </>
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleCreateTalhaoInMap(true);
+          }}
+          className="space-y-4"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <Input
+                label="Nome do talhão *"
+                value={newTalhaoNome}
+                onChange={(e) => setNewTalhaoNome(e.target.value)}
+                placeholder="Ex.: Talhão 01 — Laranja"
+                required
+              />
+            </div>
+            <Input
+              label="Código"
+              value={newTalhaoCodigo}
+              onChange={(e) => setNewTalhaoCodigo(e.target.value)}
+              placeholder="Ex.: T-01"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Área (ha)"
+              inputMode="decimal"
+              value={newTalhaoArea}
+              onChange={(e) => setNewTalhaoArea(e.target.value)}
+              placeholder="Opcional — calculada ao desenhar"
+              hint="Deixe em branco para calcular pelo polígono."
+            />
+            <Select
+              label="Tipo de uso *"
+              value={newTalhaoUso}
+              onChange={(e) => setNewTalhaoUso(e.target.value as TipoUsoTalhao)}
+              options={TIPO_USO_TALHAO_OPTIONS}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1.5">Cor no mapa</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="color"
+                value={newTalhaoCor}
+                onChange={(e) => setNewTalhaoCor(e.target.value)}
+                aria-label="Selecionar cor personalizada"
+                className="h-9 w-11 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
+              />
+              {CORES_MAPA_PRESET.map((preset) => (
+                <button
+                  key={preset.hex}
+                  type="button"
+                  title={preset.label}
+                  onClick={() => setNewTalhaoCor(preset.hex)}
+                  className={`h-7 w-7 rounded-full border-2 transition-transform hover:scale-110 ${
+                    newTalhaoCor.toLowerCase() === preset.hex.toLowerCase()
+                      ? 'border-slate-900 scale-110'
+                      : 'border-white shadow'
+                  }`}
+                  style={{ backgroundColor: preset.hex }}
+                />
+              ))}
+              <span className="text-xs font-mono text-slate-500 ml-1">{newTalhaoCor}</span>
+            </div>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

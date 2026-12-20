@@ -11,6 +11,7 @@ import {
 import type {
   CarSpResult,
   Fazenda,
+  FazendaCar,
   GeoJsonPolygon,
   Talhao,
 } from '../../types/erp';
@@ -29,6 +30,7 @@ export interface WmsLayerFlags {
 
 export interface LeafletMapCanvasProps {
   fazendas: Fazenda[];
+  fazendaCars: FazendaCar[];
   talhoes: Talhao[];
   selectedTalhaoId: string | null;
   onSelectTalhao: (talhao: Talhao) => void;
@@ -94,6 +96,7 @@ function asGeoJsonFeature(geometry: GeoJsonPolygon): GeoJSON.Feature {
 
 export function LeafletMapCanvas({
   fazendas,
+  fazendaCars,
   talhoes,
   selectedTalhaoId,
   onSelectTalhao,
@@ -324,8 +327,40 @@ export function LeafletMapCanvas({
     fazGroup.clearLayers();
     talGroup.clearLayers();
 
+    const carColors = ['#f8fafc', '#fde047', '#38bdf8', '#fb923c', '#c084fc', '#4ade80'];
+
     for (const faz of fazendas) {
-      if (faz.poligono_geojson) {
+      const carsDaFazenda = fazendaCars.filter(
+        (c) => c.fazenda_id === faz.id && Boolean(c.poligono_geojson),
+      );
+
+      if (carsDaFazenda.length > 0) {
+        carsDaFazenda.forEach((car, idx) => {
+          if (!car.poligono_geojson) return;
+          const borderColor = carColors[idx % carColors.length];
+          const layer = L.geoJSON(asGeoJsonFeature(car.poligono_geojson), {
+            style: {
+              color: borderColor,
+              weight: 2.5,
+              dashArray: '8 6',
+              fillColor: borderColor,
+              fillOpacity: 0.06,
+            },
+            interactive: !isDrawing,
+          });
+
+          const title = car.apelido ? `${faz.nome} — ${car.apelido}` : faz.nome;
+          layer.bindTooltip(
+            buildSafeTooltipNode(title, [
+              car.area_ha > 0 ? `${formatNumber(car.area_ha, 2)} ha` : '',
+              `CAR: ${car.codigo_car}`,
+            ]),
+            { sticky: true },
+          );
+
+          layer.addTo(fazGroup);
+        });
+      } else if (faz.poligono_geojson) {
         const layer = L.geoJSON(asGeoJsonFeature(faz.poligono_geojson), {
           style: {
             color: '#f8fafc',
@@ -411,7 +446,7 @@ export function LeafletMapCanvas({
 
       layer.addTo(talGroup);
     }
-  }, [fazendas, talhoes, selectedTalhaoId, talhaoSubtitles, isDrawing]);
+  }, [fazendas, fazendaCars, talhoes, selectedTalhaoId, talhaoSubtitles, isDrawing]);
 
   // Renderiza previews (CAR-SP consultado + arquivo GeoJSON/KML importado)
   useEffect(() => {
