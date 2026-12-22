@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "description": "AgroControl ERP Rural Familiar — Gestão agrícola, pecuária, estoque, cotações e financeiro offline-first.",
+  "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

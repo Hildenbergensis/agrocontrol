@@ -1,11 +1,31 @@
+# Dependências e builds
 node_modules
 dist
 dist-ssr
-.env
-.env.local
-.env.*.local
-*.local
-*.log
-.DS_Store
-.directory
 coverage
+
+# Variáveis de ambiente e segredos
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs e arquivos temporários
+*.log
+*.swp
+*.swo
+*~
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.directory
+.vscode/
+.idea/
+
+# Atalhos locais com caminhos específicos da máquina
+*.desktop
+
+# Supabase local
+supabase/.temp/
+supabase/.branches/
